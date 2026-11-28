@@ -13,6 +13,29 @@ import { MealPlanEntry, Recipe } from "../types";
 import RecipeIcon from "./RecipeIcon";
 import { useBodyScrollLock } from "../hooks/useBodyScrollLock";
 import { useDialogFocusTrap } from "../hooks/useDialogFocusTrap";
+import { formatLocalDateKey } from "../lib/dateKeys";
+
+function MealThumb({ recipe, className }: { recipe: Recipe; className: string }) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setFailed(false);
+  }, [recipe.imageUrl]);
+  return (
+    <span className={`block overflow-hidden shrink-0 bg-muted ${className}`}>
+      {recipe.imageUrl && !failed ? (
+        <img
+          src={recipe.imageUrl}
+          alt=""
+          referrerPolicy="no-referrer"
+          onError={() => setFailed(true)}
+          className="w-full h-full object-cover"
+        />
+      ) : (
+        <RecipeIcon recipe={recipe} variant="compact" className="w-full h-full" />
+      )}
+    </span>
+  );
+}
 
 interface MealPlannerProps {
   mealPlan: MealPlanEntry[];
@@ -32,8 +55,8 @@ export default function MealPlanner({
   onAddMeal,
 }: MealPlannerProps) {
   const [currentDate, setCurrentDate] = useState<Date>(new Date());
-  const [selectedMobileDay, setSelectedMobileDay] = useState<string>(
-    new Date().toISOString().split("T")[0]
+  const [selectedMobileDay, setSelectedMobileDay] = useState<string>(() =>
+    formatLocalDateKey(new Date())
   );
   const [showGroceryDrawer, setShowGroceryDrawer] = useState(false);
   const [checkedGroceries, setCheckedGroceries] = useState<Set<string>>(new Set());
@@ -77,7 +100,7 @@ export default function MealPlanner({
 
   const weekDays = getWeekDays(currentDate);
 
-  const formatDateKey = (date: Date) => date.toISOString().split("T")[0];
+  const formatDateKey = (date: Date) => formatLocalDateKey(date);
 
   const weekDateSet = useMemo(
     () => new Set(weekDays.map((d) => formatDateKey(d))),
@@ -320,17 +343,7 @@ export default function MealPlanner({
                               className="w-full text-left flex items-start gap-2 cursor-pointer"
                             >
                               {matchedRecipe && (
-                                <span className="block w-8 h-8 rounded-md overflow-hidden shrink-0 bg-muted mt-0.5">
-                                  {matchedRecipe.imageUrl ? (
-                                    <img
-                                      src={matchedRecipe.imageUrl}
-                                      alt=""
-                                      className="w-full h-full object-cover"
-                                    />
-                                  ) : (
-                                    <RecipeIcon recipe={matchedRecipe} variant="compact" className="w-full h-full" />
-                                  )}
-                                </span>
+                                <MealThumb recipe={matchedRecipe} className="w-8 h-8 rounded-md mt-0.5" />
                               )}
                               <span className="min-w-0 flex-1 block">
                                 <span className="block text-xs font-medium text-foreground leading-snug line-clamp-2 group-hover:underline">
@@ -432,13 +445,7 @@ export default function MealPlanner({
                               className="flex items-center gap-3 min-w-0 text-left flex-1 cursor-pointer"
                             >
                               {matchedRecipe && (
-                                <span className="block w-11 h-11 rounded-lg overflow-hidden shrink-0 bg-muted">
-                                  {matchedRecipe.imageUrl ? (
-                                    <img src={matchedRecipe.imageUrl} alt="" className="w-full h-full object-cover" />
-                                  ) : (
-                                    <RecipeIcon recipe={matchedRecipe} variant="compact" className="w-full h-full" />
-                                  )}
-                                </span>
+                                <MealThumb recipe={matchedRecipe} className="w-11 h-11 rounded-lg" />
                               )}
                               <span className="min-w-0 block">
                                 <span className="block text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
@@ -552,13 +559,7 @@ export default function MealPlanner({
                       onClick={() => handleQuickAddRecipe(r)}
                       className="w-full flex items-center gap-3 p-2 rounded-xl hover:bg-secondary text-left transition-colors cursor-pointer"
                     >
-                      <span className="block w-10 h-10 rounded-lg overflow-hidden shrink-0 bg-muted">
-                        {r.imageUrl ? (
-                          <img src={r.imageUrl} alt="" className="w-full h-full object-cover" />
-                        ) : (
-                          <RecipeIcon recipe={r} variant="compact" className="w-full h-full" />
-                        )}
-                      </span>
+                      <MealThumb recipe={r} className="w-10 h-10 rounded-lg" />
                       <span className="min-w-0 flex-1 block">
                         <span className="block text-sm font-medium text-foreground truncate">{r.title}</span>
                         <span className="block text-xs text-muted-foreground">
@@ -664,17 +665,30 @@ export default function MealPlanner({
                 )}
               </div>
 
-              {checkedGroceries.size > 0 && (
-                <div className="px-4 pt-4 pb-[max(1rem,env(safe-area-inset-bottom,0px))] border-t border-border shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setCheckedGroceries(new Set())}
-                    className="w-full h-10 rounded-full border border-border text-xs font-medium text-foreground hover:bg-secondary transition-colors cursor-pointer"
-                  >
-                    Uncheck all ({checkedGroceries.size})
-                  </button>
-                </div>
-              )}
+              {(() => {
+                const activeCheckedCount = weeklyGroceries.reduce(
+                  (acc, item) => acc + (checkedGroceries.has(item.key) ? 1 : 0),
+                  0
+                );
+                if (activeCheckedCount === 0) return null;
+                return (
+                  <div className="px-4 pt-4 pb-[max(1rem,env(safe-area-inset-bottom,0px))] border-t border-border shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCheckedGroceries((prev) => {
+                          const next = new Set(prev);
+                          weeklyGroceries.forEach((item) => next.delete(item.key));
+                          return next;
+                        })
+                      }
+                      className="w-full h-10 rounded-full border border-border text-xs font-medium text-foreground hover:bg-secondary transition-colors cursor-pointer"
+                    >
+                      Uncheck all ({activeCheckedCount})
+                    </button>
+                  </div>
+                );
+              })()}
             </motion.div>
           </div>
         )}

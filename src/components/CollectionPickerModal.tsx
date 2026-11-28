@@ -8,6 +8,7 @@ import { useDialogFocusTrap } from "../hooks/useDialogFocusTrap";
 interface CollectionPickerModalProps {
   recipe: Recipe | null;
   collections: RecipeCollection[];
+  validRecipeIds?: Set<string>;
   onClose: () => void;
   onToggleRecipeInCollection: (collectionId: string, recipeId: string) => Promise<void> | void;
   onCreateCollection: (name: string, initialRecipeId?: string) => Promise<void> | void;
@@ -16,6 +17,7 @@ interface CollectionPickerModalProps {
 export default function CollectionPickerModal({
   recipe,
   collections,
+  validRecipeIds,
   onClose,
   onToggleRecipeInCollection,
   onCreateCollection,
@@ -134,8 +136,15 @@ export default function CollectionPickerModal({
                         <span className="min-w-0 block">
                           <span className="block text-sm font-medium truncate">{col.name}</span>
                           <span className="block text-[11px] text-muted-foreground tabular-nums">
-                            {col.recipeIds.length}{" "}
-                            {col.recipeIds.length === 1 ? "recipe" : "recipes"}
+                            {(() => {
+                              const count = validRecipeIds
+                                ? col.recipeIds.reduce(
+                                    (acc, id) => acc + (validRecipeIds.has(id) ? 1 : 0),
+                                    0
+                                  )
+                                : col.recipeIds.length;
+                              return `${count} ${count === 1 ? "recipe" : "recipes"}`;
+                            })()}
                           </span>
                         </span>
                       </span>

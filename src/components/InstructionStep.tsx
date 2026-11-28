@@ -2,6 +2,7 @@ import React, { useState, useEffect } from "react";
 import { motion } from "motion/react";
 import { Check, Play, Pause, RotateCcw, Clock } from "lucide-react";
 import { ComputedStepTiming, formatDurationShort } from "../lib/stepScheduler";
+import { extractTimeInSeconds, formatTimerSeconds } from "../lib/stepTimer";
 
 interface InstructionStepProps {
   key?: React.Key;
@@ -15,41 +16,7 @@ interface InstructionStepProps {
   onToggleComplete: () => void;
 }
 
-const extractTimeInSeconds = (text: string): number | null => {
-  let totalSeconds = 0;
-  let found = false;
-
-  const hourMatch = text.match(/(\d+)\s*(?:hour|hours|hr|hrs)\b/i);
-  if (hourMatch) {
-    totalSeconds += parseInt(hourMatch[1], 10) * 3600;
-    found = true;
-  }
-
-  const minuteMatch = text.match(/(\d+)\s*(?:minute|minutes|min|mins)\b/i);
-  if (minuteMatch) {
-    totalSeconds += parseInt(minuteMatch[1], 10) * 60;
-    found = true;
-  }
-
-  const secondMatch = text.match(/(\d+)\s*(?:second|seconds|sec|secs)\b/i);
-  if (secondMatch) {
-    totalSeconds += parseInt(secondMatch[1], 10);
-    found = true;
-  }
-
-  return found ? totalSeconds : null;
-};
-
-const formatTime = (totalSeconds: number) => {
-  const h = Math.floor(totalSeconds / 3600);
-  const m = Math.floor((totalSeconds % 3600) / 60);
-  const s = totalSeconds % 60;
-
-  if (h > 0) {
-    return `${h}:${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
-  }
-  return `${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
-};
+const formatTime = formatTimerSeconds;
 
 export default function InstructionStep({
   step,
@@ -67,20 +34,23 @@ export default function InstructionStep({
   const [timerState, setTimerState] = useState<"idle" | "running" | "paused">("idle");
 
   useEffect(() => {
-    let interval: NodeJS.Timeout;
-    if (timerState === "running" && timeLeft > 0) {
-      interval = setInterval(() => {
-        setTimeLeft((prev) => {
-          if (prev <= 1) {
-            setTimerState("idle");
-            return 0;
-          }
-          return prev - 1;
-        });
-      }, 1000);
-    }
+    setTimeLeft(initialTime || 0);
+    setTimerState("idle");
+  }, [step, initialTime]);
+
+  useEffect(() => {
+    if (timerState !== "running") return;
+    const interval = setInterval(() => {
+      setTimeLeft((prev) => {
+        if (prev <= 1) {
+          setTimerState("idle");
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
     return () => clearInterval(interval);
-  }, [timerState, timeLeft]);
+  }, [timerState]);
 
   const handleStart = (e: React.MouseEvent) => {
     e.stopPropagation();

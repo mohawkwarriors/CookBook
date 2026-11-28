@@ -31,7 +31,12 @@ export const PWAInstallPopup: React.FC = () => {
 
   useEffect(() => {
     // Check if the user already responded or if app is already running as installed PWA
-    const hasResolved = localStorage.getItem(STORAGE_KEY) === 'true';
+    let hasResolved = false;
+    try {
+      hasResolved = localStorage.getItem(STORAGE_KEY) === 'true';
+    } catch {
+      hasResolved = false;
+    }
     if (hasResolved || isInstalled) {
       return;
     }
@@ -42,7 +47,13 @@ export const PWAInstallPopup: React.FC = () => {
     if (isInstallable || isIOS) {
       timer = setTimeout(() => {
         // Double check resolved status before opening
-        if (localStorage.getItem(STORAGE_KEY) !== 'true' && !isInstalled) {
+        let resolvedNow = false;
+        try {
+          resolvedNow = localStorage.getItem(STORAGE_KEY) === 'true';
+        } catch {
+          resolvedNow = false;
+        }
+        if (!resolvedNow && !isInstalled) {
           setIsOpen(true);
         }
       }, 1000);
@@ -85,12 +96,9 @@ export const PWAInstallPopup: React.FC = () => {
     markResolvedAndClose();
   };
 
-  if (!isOpen) {
-    return null;
-  }
-
   return (
     <AnimatePresence>
+      {isOpen && (
       <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
         {/* Backdrop */}
         <motion.div
@@ -199,6 +207,7 @@ export const PWAInstallPopup: React.FC = () => {
           )}
         </motion.div>
       </div>
+      )}
     </AnimatePresence>
   );
 };

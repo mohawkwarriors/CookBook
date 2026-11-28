@@ -209,6 +209,7 @@ export default function App() {
   // Loading & Fallback states
   const [loadingRecipes, setLoadingRecipes] = useState(() => initialCachedRecipes === null);
   const [loadingMeals, setLoadingMeals] = useState(() => initialCachedMeals === null && !initiallyOffline);
+  const [collectionsLoaded, setCollectionsLoaded] = useState(() => initiallyOffline);
   const [isUsingLocalStorage, setIsUsingLocalStorage] = useState(false);
 
   // Theme state
@@ -269,6 +270,8 @@ export default function App() {
   }, [route, collections]);
 
   const activeCollectionId = activeCollection?.id ?? null;
+  const isCollectionNotFound =
+    route.kind === "collection" && !activeCollection && collectionsLoaded && !loadingRecipes;
 
   // O(N) slug map built once per recipes update (avoids O(N^2) work inside card render loops)
   const recipeSlugMap = useMemo(() => {
@@ -431,19 +434,29 @@ export default function App() {
   }, []);
 
   // Auth State
-  const [isAdmin, setIsAdmin] = useState(localStorage.getItem("cookbook_admin") === "true");
+  const [isAdmin, setIsAdmin] = useState(() => {
+    try {
+      return localStorage.getItem("cookbook_admin") === "true";
+    } catch {
+      return false;
+    }
+  });
   const [authError, setAuthError] = useState<string | null>(null);
   const [dbError, setDbError] = useState<string | null>(null);
 
   const mobileDrawerRef = useRef<HTMLDivElement>(null);
   const adminModalRef = useRef<HTMLDivElement>(null);
   const loginModalRef = useRef<HTMLDivElement>(null);
+  const recipeNotFoundRef = useRef<HTMLDivElement>(null);
 
-  useBodyScrollLock(mobileMenuOpen || (isAdminPanelOpen && isAdmin) || isLoginModalOpen);
+  useBodyScrollLock(
+    mobileMenuOpen || (isAdminPanelOpen && isAdmin) || isLoginModalOpen || isRecipeNotFound
+  );
 
   useDialogFocusTrap(mobileMenuOpen, mobileDrawerRef, "sidebar-toggle-btn");
   useDialogFocusTrap(isAdminPanelOpen && isAdmin, adminModalRef, "sidebar-toggle-btn");
   useDialogFocusTrap(isLoginModalOpen, loginModalRef, "sidebar-toggle-btn");
+  useDialogFocusTrap(isRecipeNotFound, recipeNotFoundRef);
 
   useEffect(() => {
     if (!mobileMenuOpen || typeof window === "undefined" || !window.matchMedia) return;
@@ -460,7 +473,8 @@ export default function App() {
   }, [mobileMenuOpen]);
 
   useEffect(() => {
-    const hasAppOverlay = isLoginModalOpen || (isAdminPanelOpen && isAdmin) || mobileMenuOpen;
+    const hasAppOverlay =
+      isLoginModalOpen || (isAdminPanelOpen && isAdmin) || mobileMenuOpen || isRecipeNotFound;
     if (!hasAppOverlay || isDetailOpen || bookmarkTargetRecipe) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
@@ -474,11 +488,22 @@ export default function App() {
         setAdminFeedback(null);
       } else if (mobileMenuOpen) {
         setMobileMenuOpen(false);
+      } else if (isRecipeNotFound) {
+        navigate("/", { replace: true });
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isLoginModalOpen, isAdminPanelOpen, isAdmin, mobileMenuOpen, isDetailOpen, bookmarkTargetRecipe]);
+  }, [
+    isLoginModalOpen,
+    isAdminPanelOpen,
+    isAdmin,
+    mobileMenuOpen,
+    isRecipeNotFound,
+    isDetailOpen,
+    bookmarkTargetRecipe,
+    navigate,
+  ]);
 
   useEffect(() => {
     (window as any).__COOKBOOK_VERSION__ = APP_VERSION;
@@ -499,7 +524,11 @@ export default function App() {
   const submitPasscode = (e: React.FormEvent) => {
     e.preventDefault();
     if (passcode.toLowerCase() === "yes chef") {
-      localStorage.setItem("cookbook_admin", "true");
+      try {
+        localStorage.setItem("cookbook_admin", "true");
+      } catch {
+        // ignore storage errors
+      }
       setIsAdmin(true);
       setDbError(null);
       setIsLoginModalOpen(false);
@@ -511,7 +540,11 @@ export default function App() {
   };
 
   const handleLogout = () => {
-    localStorage.removeItem("cookbook_admin");
+    try {
+      localStorage.removeItem("cookbook_admin");
+    } catch {
+      // ignore storage errors
+    }
     setIsAdmin(false);
     setIsAdminPanelOpen(false);
     if (
@@ -554,41 +587,80 @@ export default function App() {
     if (!file) return;
     const reader = new FileReader();
     reader.onload = async (event) => {
+      let imported: unknown;
       try {
-        const imported = JSON.parse(event.target?.result as string);
-        if (Array.isArray(imported)) {
-          let addedCount = 0;
-          const currentTitles = new Set(recipes.map((r) => r.title.trim().toLowerCase()));
-          const runningSlugItems = recipes.map((r) => ({
-            id: r.id,
-            slug: r.slug,
-            previousSlugs: r.previousSlugs,
-            title: r.title,
-          }));
+        imported = JSON.parse(event.target?.result as string);
+      } catch {
+        setAdminFeedback("Error parsing backup JSON file.");
+        return;
+      }
 
-          for (const item of imported) {
-            if (item && item.title && !currentTitles.has(item.title.trim().toLowerCase())) {
-              const { id, ...cleanItem } = item;
-              const slug =
-                typeof cleanItem.slug === "string" && cleanItem.slug.trim()
-                  ? generateUniqueSlug(cleanItem.slug, runningSlugItems)
-                  : generateUniqueSlug(cleanItem.title, runningSlugItems);
+      if (!Array.isArray(imported)) {
+        setAdminFeedback("Invalid JSON format: expected an array of recipes.");
+        return;
+      }
+
+      try {
+        let addedCount = 0;
+        const currentTitles = new Set(recipes.map((r) => r.title.trim().toLowerCase()));
+        const runningSlugItems = recipes.map((r) => ({
+          id: r.id,
+          slug: r.slug,
+          previousSlugs: r.previousSlugs,
+          title: r.title,
+        }));
+        const newlyAddedLocal: Recipe[] = [];
+
+        for (const item of imported) {
+          if (item && item.title && !currentTitles.has(item.title.trim().toLowerCase())) {
+            const { id: _id, ...cleanItem } = item;
+            const slug =
+              typeof cleanItem.slug === "string" && cleanItem.slug.trim()
+                ? generateUniqueSlug(cleanItem.slug, runningSlugItems)
+                : generateUniqueSlug(cleanItem.title, runningSlugItems);
+            const createdAt = cleanItem.createdAt || new Date().toISOString();
+
+            if (isUsingLocalStorage) {
+              const localId = `local-import-${Date.now()}-${addedCount}`;
+              newlyAddedLocal.push({
+                ...cleanItem,
+                id: localId,
+                slug,
+                createdAt,
+              } as Recipe);
+              runningSlugItems.push({ id: localId, slug, previousSlugs: undefined, title: cleanItem.title });
+            } else {
               await addDoc(collection(db, "recipes"), {
                 ...cleanItem,
                 slug,
-                createdAt: cleanItem.createdAt || new Date().toISOString(),
+                createdAt,
               });
-              currentTitles.add(cleanItem.title.trim().toLowerCase());
               runningSlugItems.push({ id: undefined, slug, previousSlugs: undefined, title: cleanItem.title });
-              addedCount++;
             }
+
+            currentTitles.add(cleanItem.title.trim().toLowerCase());
+            addedCount++;
           }
-          setAdminFeedback(`Imported ${addedCount} recipes successfully into database!`);
-        } else {
-          setAdminFeedback("Invalid JSON format: expected an array of recipes.");
         }
-      } catch {
-        setAdminFeedback("Error parsing backup JSON file.");
+
+        if (isUsingLocalStorage && newlyAddedLocal.length > 0) {
+          const updated = [...newlyAddedLocal, ...recipes];
+          setRecipes(updated);
+          try {
+            localStorage.setItem("zest_recipes", JSON.stringify(updated));
+          } catch {
+            // ignore quota errors
+          }
+        }
+
+        setAdminFeedback(
+          isUsingLocalStorage
+            ? `Imported ${addedCount} recipes into local storage!`
+            : `Imported ${addedCount} recipes successfully into database!`
+        );
+      } catch (err: any) {
+        console.error("Error importing recipes:", err);
+        setAdminFeedback(`Import failed: ${err?.message || "Could not save imported recipes."}`);
       }
     };
     reader.readAsText(file);
@@ -744,6 +816,7 @@ export default function App() {
       if (!mealsSnapshotReceived) {
         setLoadingMeals(false);
       }
+      setCollectionsLoaded(true);
     }, 4500);
 
     try {
@@ -833,14 +906,17 @@ export default function App() {
             });
             setCollections(list);
             setCollectionsUsingLocal(false);
+            setCollectionsLoaded(true);
           },
           () => {
             // Silently fall back to localStorage if Firestore rules don't expose /collections yet
             setCollectionsUsingLocal(true);
+            setCollectionsLoaded(true);
           }
         );
       } catch {
         setCollectionsUsingLocal(true);
+        setCollectionsLoaded(true);
       }
 
       return () => {
@@ -942,6 +1018,32 @@ export default function App() {
       for (const meal of linkedMeals) {
         if (meal.id) {
           await deleteDoc(doc(db, "mealPlan", meal.id));
+        }
+      }
+    }
+
+    // Prune deleted recipe ID from any collections referencing it
+    const affectedCollections = collections.filter((c) => c.recipeIds.includes(id));
+    if (affectedCollections.length > 0) {
+      if (collectionsUsingLocal || isUsingLocalStorage) {
+        const nextCollections = collections.map((c) =>
+          c.recipeIds.includes(id)
+            ? { ...c, recipeIds: c.recipeIds.filter((rid) => rid !== id) }
+            : c
+        );
+        setCollections(nextCollections);
+        try {
+          localStorage.setItem("cookbook_collections", JSON.stringify(nextCollections));
+        } catch {}
+      } else {
+        for (const col of affectedCollections) {
+          try {
+            await updateDoc(doc(db, "collections", col.id), {
+              recipeIds: col.recipeIds.filter((rid) => rid !== id),
+            });
+          } catch (err) {
+            console.warn("Could not prune recipe from collection:", col.id, err);
+          }
         }
       }
     }
@@ -1282,6 +1384,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => {
+              setFilters(INITIAL_FILTERS);
               setDraftRecipe(null);
               setMobileMenuOpen(false);
               navigate("/");
@@ -1599,7 +1702,7 @@ export default function App() {
             </button>
           </div>
         )}
-        {authError && (
+        {authError && !isLoginModalOpen && (
           <div className="w-full bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 px-4 py-2 text-xs text-center font-medium border-b border-red-200 dark:border-red-900/50 flex items-center justify-between">
             <span className="flex-1 text-center">{authError}</span>
             <button onClick={() => setAuthError(null)} className="p-1 hover:opacity-75 cursor-pointer" aria-label="Dismiss">
@@ -1618,10 +1721,6 @@ export default function App() {
               if (window.innerWidth < 768) {
                 setMobileMenuOpen(true);
               } else {
-                if (sidebarOpen) {
-                  setFilters(INITIAL_FILTERS);
-                  navigate("/");
-                }
                 setSidebarOpen((v) => !v);
               }
             }}
@@ -1629,7 +1728,7 @@ export default function App() {
               currentTab === "addRecipe" ? "hidden md:inline-flex" : "inline-flex"
             } size-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-secondary hover:text-foreground transition-colors cursor-pointer -ml-1 shrink-0`}
             aria-label="Toggle Sidebar"
-            title={sidebarOpen ? "Collapse sidebar & show all recipes" : "Open sidebar"}
+            title={sidebarOpen ? "Collapse sidebar" : "Open sidebar"}
           >
             <PanelLeft className="w-4 h-4" />
           </button>
@@ -1990,6 +2089,22 @@ export default function App() {
                       </div>
                     ))}
                   </div>
+                ) : isCollectionNotFound ? (
+                  <div className="py-20 text-center space-y-3 border border-dashed border-border rounded-2xl">
+                    <p className="text-base font-medium text-foreground">Collection not found</p>
+                    <p className="text-sm text-muted-foreground max-w-xs mx-auto">
+                      This collection link may have been removed or mistyped.
+                    </p>
+                    <div className="pt-2 flex justify-center">
+                      <button
+                        type="button"
+                        onClick={() => navigate("/", { replace: true })}
+                        className="h-9 px-4 rounded-full bg-foreground text-background text-xs font-medium hover:opacity-85 cursor-pointer"
+                      >
+                        Browse All Recipes
+                      </button>
+                    </div>
+                  </div>
                 ) : filteredRecipes.length === 0 ? (
                   <div className="py-20 text-center space-y-3 border border-dashed border-border rounded-2xl">
                     <p className="text-base font-medium text-foreground">
@@ -2188,6 +2303,7 @@ export default function App() {
                               recipeId: savedId,
                             };
                           }
+                          setDraftRecipe(null);
                           navigate("/", { replace: true });
                         }}
                         onBackgroundSave={async (recipe) => {
@@ -2344,10 +2460,12 @@ export default function App() {
       {/* Clean Recipe Not Found Overlay */}
       {isRecipeNotFound && (
         <div
+          ref={recipeNotFoundRef}
+          tabIndex={-1}
           role="dialog"
           aria-modal="true"
           aria-label="Recipe not found"
-          className="fixed inset-0 z-50 bg-background flex flex-col pt-safe"
+          className="fixed inset-0 z-50 bg-background flex flex-col pt-safe outline-none"
         >
           <header className="h-16 shrink-0 border-b border-border/80 px-4 md:px-6 flex items-center justify-between">
             <button
@@ -2391,6 +2509,7 @@ export default function App() {
             <CollectionPickerModal
               recipe={bookmarkTargetRecipe}
               collections={collections}
+              validRecipeIds={recipeIdSet}
               onClose={() => setBookmarkTargetRecipe(null)}
               onToggleRecipeInCollection={handleToggleRecipeInCollection}
               onCreateCollection={handleCreateCollection}
@@ -2574,7 +2693,10 @@ export default function App() {
 
                   <button
                     type="button"
-                    onClick={() => setIsAdminPanelOpen(false)}
+                    onClick={() => {
+                      setIsAdminPanelOpen(false);
+                      setAdminFeedback(null);
+                    }}
                     className="h-9 px-4 rounded-full bg-secondary hover:bg-secondary/80 text-xs font-medium text-foreground transition-colors cursor-pointer"
                   >
                     Close
@@ -2622,14 +2744,27 @@ export default function App() {
                 </p>
 
                 <form onSubmit={submitPasscode} className="space-y-4">
-                  <input
-                    type="password"
-                    value={passcode}
-                    onChange={(e) => setPasscode(e.target.value)}
-                    placeholder="Enter passcode..."
-                    className="w-full h-11 px-4 rounded-xl border border-border bg-background text-foreground text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-ring/20"
-                    autoFocus
-                  />
+                  <div className="space-y-2">
+                    <input
+                      type="password"
+                      value={passcode}
+                      onChange={(e) => {
+                        setPasscode(e.target.value);
+                        if (authError) setAuthError(null);
+                      }}
+                      placeholder="Enter passcode..."
+                      aria-invalid={Boolean(authError)}
+                      className={`w-full h-11 px-4 rounded-xl border bg-background text-foreground text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-ring/20 ${
+                        authError ? "border-red-400 dark:border-red-500/70" : "border-border"
+                      }`}
+                      autoFocus
+                    />
+                    {authError && (
+                      <p role="alert" className="text-xs font-medium text-red-600 dark:text-red-400 px-1">
+                        {authError}
+                      </p>
+                    )}
+                  </div>
                   <div className="flex justify-end gap-2">
                     <button
                       type="button"

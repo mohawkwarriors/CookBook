@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "motion/react";
-import { Sparkles, ArrowRight, Loader2, RefreshCw } from "lucide-react";
+import { Sparkles, ArrowLeft, ArrowRight, Loader2, RefreshCw } from "lucide-react";
 import { Recipe } from "../types";
 
 interface RecipeBuilderGameProps {
@@ -58,19 +58,34 @@ export default function RecipeBuilderGame({ onRecipeGenerated }: RecipeBuilderGa
   const question = selectedQuestions[currentIndex];
   const progress = ((currentIndex + 1) / selectedQuestions.length) * 100;
 
-  const handleNext = async (choice?: string) => {
-    const answer = choice || currentInput;
-    if (!answer.trim() && question.type === "text") return;
+  const handleNext = async (choice?: string, skip = false) => {
+    const answer = skip ? "" : choice ?? currentInput;
+    if (!skip && !answer.trim() && question.type === "text") return;
 
-    const newAnswers = { ...answers, [question.id]: answer };
+    const newAnswers = { ...answers };
+    if (skip) {
+      delete newAnswers[question.id];
+    } else {
+      newAnswers[question.id] = answer.trim();
+    }
     setAnswers(newAnswers);
     setCurrentInput("");
 
     if (currentIndex < selectedQuestions.length - 1) {
+      const nextQuestion = selectedQuestions[currentIndex + 1];
       setCurrentIndex((curr) => curr + 1);
+      setCurrentInput(newAnswers[nextQuestion.id] || "");
     } else {
       await generateRecipe(newAnswers);
     }
+  };
+
+  const handleBack = () => {
+    if (currentIndex <= 0) return;
+    const prevIndex = currentIndex - 1;
+    const prevQuestion = selectedQuestions[prevIndex];
+    setCurrentIndex(prevIndex);
+    setCurrentInput(prevQuestion.type === "text" ? answers[prevQuestion.id] || "" : "");
   };
 
   const generateRecipe = async (finalAnswers: Record<string, string>) => {
@@ -137,7 +152,19 @@ export default function RecipeBuilderGame({ onRecipeGenerated }: RecipeBuilderGa
       {/* Clean Progress Header */}
       <div className="mb-12 space-y-3">
         <div className="flex justify-between items-center text-xs">
-          <span className="font-medium text-muted-foreground">Recipe Framework Builder</span>
+          <div className="flex items-center gap-3">
+            {currentIndex > 0 && (
+              <button
+                type="button"
+                onClick={handleBack}
+                className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Back</span>
+              </button>
+            )}
+            <span className="font-medium text-muted-foreground">Recipe Framework Builder</span>
+          </div>
           <span className="font-mono tabular-nums text-muted-foreground">
             {currentIndex + 1} / {selectedQuestions.length}
           </span>
@@ -177,14 +204,24 @@ export default function RecipeBuilderGame({ onRecipeGenerated }: RecipeBuilderGa
                 placeholder={question.placeholder}
                 className="w-full text-center text-lg py-4 px-5 bg-card text-foreground border border-border rounded-2xl focus:outline-none focus:ring-2 focus:ring-ring/20 placeholder:text-muted-foreground"
               />
-              <button
-                onClick={() => handleNext()}
-                disabled={!currentInput.trim()}
-                className="w-full h-12 bg-foreground text-background rounded-full font-medium text-sm hover:opacity-85 disabled:opacity-40 disabled:cursor-not-allowed transition-opacity flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <span>Continue</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
+              <div className="flex flex-col sm:flex-row gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => handleNext(undefined, true)}
+                  className="sm:w-32 h-12 rounded-full border border-border bg-card hover:bg-secondary text-sm font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                >
+                  Skip
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleNext()}
+                  disabled={!currentInput.trim()}
+                  className="flex-1 h-12 bg-foreground text-background rounded-full font-medium text-sm hover:opacity-85 disabled:opacity-40 disabled:cursor-not-allowed transition-opacity flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <span>Continue</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              </div>
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-xl mx-auto w-full">

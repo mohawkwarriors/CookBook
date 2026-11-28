@@ -713,46 +713,5 @@ export const STARTER_RECIPES: Recipe[] = [
       }
     ],
     "sourceUrl": "https://www.acozykitchen.com/tres-leches-cake"
-  },
-  {
-    "id": "pVzZLPqMeKKqcxU09GJb",
-    "title": "Classic Smash Burger",
-    "instructions": [
-      "Divide the beef into 4 equal, loose portions. Do not pack them tight.",
-      "Preheat a cast iron skillet or griddle until very hot.",
-      "Place beef loosely on skillet and smash down hard with a heavy spatula. Season generously.",
-      "Cook for 2 minutes until deeply crusted, scrape, flip, add cheese, and cook for 1 more minute."
-    ],
-    "mealType": "Main",
-    "imageUrl": "",
-    "cookingTime": 15,
-    "sourceUrl": "",
-    "ingredients": [
-      {
-        "unit": "lb",
-        "name": "Ground Beef (80/20)",
-        "amount": 1
-      },
-      {
-        "name": "American Cheese",
-        "unit": "slices",
-        "amount": 4
-      },
-      {
-        "name": "Hamburger Buns",
-        "unit": "",
-        "amount": 4
-      },
-      {
-        "name": "Salt and Pepper",
-        "amount": 1,
-        "unit": "tsp"
-      }
-    ],
-    "cuisine": "American",
-    "createdAt": "2026-10-13T05:36:34.105Z",
-    "description": "Crispy edged, juicy center smash burgers with a tangy special sauce.",
-    "servings": 4,
-    "notes": ""
   }
 ];

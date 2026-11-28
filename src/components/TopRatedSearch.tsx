@@ -78,7 +78,7 @@ const AUTO_RECOMMENDATIONS: TopRatedRecipe[] = [
     id: "auto-2",
     title: "Crispy Roast Potatoes",
     description: "Glass-like crispy exterior with a fluffy interior, roasted with rosemary.",
-    cuisine: "British",
+    cuisine: "Other",
     mealType: "Side",
     cookingTime: 60,
     servings: 6,
@@ -88,37 +88,37 @@ const AUTO_RECOMMENDATIONS: TopRatedRecipe[] = [
     ingredients: [
       { name: "Russet Potatoes", amount: 3, unit: "lbs" },
       { name: "Baking Soda", amount: 0.5, unit: "tsp" },
-      { name: "Olive Oil or Duck Fat", amount: 0.25, unit: "cup" },
+      { name: "Extra Virgin Olive Oil", amount: 0.25, unit: "cup" },
       { name: "Fresh Rosemary", amount: 2, unit: "sprigs" }
     ],
     instructions: [
       "Peel and chunk potatoes. Boil in salted water with baking soda until edges begin to soften (about 10 mins).",
       "Drain and aggressively toss in the pot to create a starchy paste on the exterior.",
-      "Toss with fat, spread on a baking sheet, and roast at 450°F (230°C) for 45-50 mins, flipping once."
+      "Toss with olive oil, spread on a baking sheet, and roast at 450°F (230°C) for 45-50 mins, flipping once."
     ]
   },
   {
     id: "auto-3",
-    title: "Authentic Carbonara",
-    description: "The classic Roman pasta dish requiring only 4 main ingredients.",
+    title: "Classic Cacio e Pepe",
+    description: "The iconic Roman pasta emulsifying sharp Pecorino Romano and toasted black pepper into a glossy sauce.",
     cuisine: "Italian",
     mealType: "Main",
     cookingTime: 20,
     servings: 2,
     source: "Traditional Roman",
-    rating: "4.8",
-    reviewCount: "1.2k",
+    rating: "4.9",
+    reviewCount: "1.8k",
     ingredients: [
-      { name: "Spaghetti or Rigatoni", amount: 0.5, unit: "lb" },
-      { name: "Guanciale", amount: 4, unit: "oz" },
-      { name: "Pecorino Romano", amount: 1, unit: "cup" },
-      { name: "Large Eggs (1 whole, 2 yolks)", amount: 3, unit: "" }
+      { name: "Tonnarelli or Spaghetti", amount: 0.5, unit: "lb" },
+      { name: "Pecorino Romano, finely grated", amount: 1.5, unit: "cups" },
+      { name: "Whole Black Peppercorns, coarsely cracked", amount: 2, unit: "tsp" },
+      { name: "Unsalted Butter", amount: 1, unit: "tbsp" }
     ],
     instructions: [
-      "Cut guanciale into strips and render in a cold pan until crispy. Save the fat.",
-      "Whisk eggs and grated pecorino together into a thick paste with lots of black pepper.",
-      "Cook pasta until al dente. Save 1/2 cup pasta water.",
-      "Off the heat, quickly toss pasta in guanciale fat, then vigorously stir in egg/cheese mixture, adding pasta water to create a creamy emulsion."
+      "Toast cracked black pepper in a wide dry skillet over medium heat until fragrant, about 1 minute.",
+      "Cook pasta in lightly salted boiling water until 1 minute shy of al dente, reserving 1 cup of starchy pasta water.",
+      "Whisk grated Pecorino with a splash of warm pasta water until it forms a smooth, thick paste.",
+      "Off the heat, toss pasta with toasted pepper, butter, and cheese paste, adding pasta water a splash at a time until silky."
     ]
   },
   {
@@ -206,6 +206,7 @@ export default function TopRatedSearch({ onSelectRecipe, onQuickSave }: TopRated
   });
   
   const [hasSearched, setHasSearched] = useState(false);
+  const [searchSessionId, setSearchSessionId] = useState(0);
   const [expandedRecipeId, setExpandedRecipeId] = useState<string | null>(null);
   const [savingRecipeId, setSavingRecipeId] = useState<string | null>(null);
   const [savedSuccessId, setSavedSuccessId] = useState<string | null>(null);
@@ -215,6 +216,7 @@ export default function TopRatedSearch({ onSelectRecipe, onQuickSave }: TopRated
     if (!textToSearch) {
       if (hasSearched) {
         setHasSearched(false);
+        setSearchSessionId((n) => n + 1);
         setRecipes([...AUTO_RECOMMENDATIONS].sort(() => 0.5 - Math.random()).slice(0, 5));
       }
       return;
@@ -231,6 +233,7 @@ export default function TopRatedSearch({ onSelectRecipe, onQuickSave }: TopRated
     } else {
       setIsSearching(true);
       setExpandedRecipeId(null);
+      setSearchSessionId((n) => n + 1);
     }
     setError(null);
     setHasSearched(true);
@@ -311,7 +314,8 @@ export default function TopRatedSearch({ onSelectRecipe, onQuickSave }: TopRated
               setQuery(e.target.value);
               if (e.target.value === "") {
                 setHasSearched(false);
-                setRecipes([...AUTO_RECOMMENDATIONS].sort(() => 0.5 - Math.random()).slice(0, 3));
+                setSearchSessionId((n) => n + 1);
+                setRecipes([...AUTO_RECOMMENDATIONS].sort(() => 0.5 - Math.random()).slice(0, 5));
               }
             }}
             placeholder="Search top-rated dishes (e.g. Smash Burger, Risotto)..."
@@ -324,7 +328,8 @@ export default function TopRatedSearch({ onSelectRecipe, onQuickSave }: TopRated
               onClick={() => {
                 setQuery("");
                 setHasSearched(false);
-                setRecipes([...AUTO_RECOMMENDATIONS].sort(() => 0.5 - Math.random()).slice(0, 3));
+                setSearchSessionId((n) => n + 1);
+                setRecipes([...AUTO_RECOMMENDATIONS].sort(() => 0.5 - Math.random()).slice(0, 5));
               }}
               className="absolute right-3.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer p-1"
               aria-label="Clear query"
@@ -389,14 +394,14 @@ export default function TopRatedSearch({ onSelectRecipe, onQuickSave }: TopRated
           </div>
 
           <motion.div
-            key={`results-${query}-${hasSearched ? "searched" : "auto"}-${recipes.length}`}
+            key={`results-${searchSessionId}`}
             variants={listContainerVariants}
             initial="hidden"
             animate="visible"
             className="space-y-3"
           >
             {recipes.map((recipe, index) => {
-              const recipeId = recipe.id || String(index + 1);
+              const recipeId = `${hasSearched ? "search" : "auto"}-${index}-${recipe.title || recipe.id || index}`;
               const isExpanded = expandedRecipeId === recipeId;
               const isSavingThis = savingRecipeId === recipeId;
               const isSavedThis = savedSuccessId === recipeId;

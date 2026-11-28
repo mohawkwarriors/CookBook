@@ -18,6 +18,7 @@ import {
   Share2,
 } from "lucide-react";
 import { Recipe, MealPlanEntry } from "../types";
+import { formatLocalDateKey } from "../lib/dateKeys";
 import InstructionStep from "./InstructionStep";
 import RecipeIcon from "./RecipeIcon";
 import StepScheduleBar from "./StepScheduleBar";
@@ -273,7 +274,7 @@ export default function RecipeModal({
   useEffect(() => {
     if (recipe && isOpen) {
       setServings(recipe.servings || 4);
-      const todayStr = new Date().toISOString().split("T")[0];
+      const todayStr = formatLocalDateKey(new Date());
       setPlannerDate(todayStr);
       setPlannedSuccess(false);
       setShowPlannerBar(false);
@@ -712,11 +713,13 @@ export default function RecipeModal({
                   <div className="flex flex-wrap items-center gap-2">
                     <input
                       type="date"
+                      aria-label="Meal plan date"
                       value={plannerDate}
                       onChange={(e) => setPlannerDate(e.target.value)}
                       className="h-10 sm:h-9 px-3 text-base sm:text-xs font-medium border border-border bg-background text-foreground rounded-full focus:outline-none focus:ring-2 focus:ring-ring/20"
                     />
                     <select
+                      aria-label="Meal type"
                       value={plannerMeal}
                       onChange={(e) => setPlannerMeal(e.target.value as any)}
                       className="h-10 sm:h-9 px-3 text-base sm:text-xs font-medium border border-border bg-background text-foreground rounded-full focus:outline-none focus:ring-2 focus:ring-ring/20"
@@ -925,8 +928,11 @@ export default function RecipeModal({
                       >
                         <Minus className="w-3.5 h-3.5" />
                       </button>
-                      <span className="px-2 text-xs font-semibold tabular-nums text-foreground">
-                        {servings}x
+                      <span
+                        className="px-2 text-xs font-semibold tabular-nums text-foreground whitespace-nowrap"
+                        aria-live="polite"
+                      >
+                        {servings} {servings === 1 ? "serving" : "servings"}
                       </span>
                       <button
                         type="button"
@@ -1357,18 +1363,8 @@ export default function RecipeModal({
                   completedSteps={completedSteps}
                   completedIngredients={completedIngredients}
                   schedule={computedSchedule}
-                  onToggleStepComplete={(stepIdx) => {
-                    const next = new Set(completedSteps);
-                    if (next.has(stepIdx)) next.delete(stepIdx);
-                    else next.add(stepIdx);
-                    setCompletedSteps(next);
-                  }}
-                  onToggleIngredientComplete={(ingIdx) => {
-                    const next = new Set(completedIngredients);
-                    if (next.has(ingIdx)) next.delete(ingIdx);
-                    else next.add(ingIdx);
-                    setCompletedIngredients(next);
-                  }}
+                  onToggleStepComplete={toggleStepComplete}
+                  onToggleIngredientComplete={toggleIngredientComplete}
                   onClose={() => setIsCookingModeOpen(false)}
                 />
               </Suspense>

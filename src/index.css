@@ -61,7 +61,7 @@
   --sidebar-border: rgba(248, 238, 224, 0.12);
 }
 
-@theme {
+@theme inline {
   --font-sans: 'DM Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   --font-serif: 'Cormorant Garamond', Georgia, 'Times New Roman', serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
@@ -128,12 +128,16 @@ html {
   font-size: 100%;
   background-color: var(--background);
   color: var(--foreground);
-  color-scheme: light dark;
+  color-scheme: light;
   min-height: 100%;
   margin: 0;
   padding: 0;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+html.dark {
+  color-scheme: dark;
 }
 
 body {

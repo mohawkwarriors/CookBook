@@ -18,6 +18,7 @@ import {
 import { Recipe } from "../types";
 import { parseInstructionChapters, parseIngredientGroups } from "../lib/recipeComponents";
 import { ComputedSchedule, formatClockTime, formatDurationShort } from "../lib/stepScheduler";
+import { extractTimeInSeconds, formatTimerSeconds } from "../lib/stepTimer";
 import IngredientGroupCards from "./IngredientGroupCards";
 import { useBodyScrollLock } from "../hooks/useBodyScrollLock";
 
@@ -32,42 +33,6 @@ interface CookingModeProps {
   onToggleIngredientComplete: (ingIdx: number) => void;
   onClose: () => void;
 }
-
-const extractTimeInSeconds = (text: string): number | null => {
-  let totalSeconds = 0;
-  let found = false;
-
-  const hourMatch = text.match(/(\d+)\s*(?:hour|hours|hr|hrs)\b/i);
-  if (hourMatch) {
-    totalSeconds += parseInt(hourMatch[1], 10) * 3600;
-    found = true;
-  }
-
-  const minuteMatch = text.match(/(\d+)\s*(?:minute|minutes|min|mins)\b/i);
-  if (minuteMatch) {
-    totalSeconds += parseInt(minuteMatch[1], 10) * 60;
-    found = true;
-  }
-
-  const secondMatch = text.match(/(\d+)\s*(?:second|seconds|sec|secs)\b/i);
-  if (secondMatch) {
-    totalSeconds += parseInt(secondMatch[1], 10);
-    found = true;
-  }
-
-  return found ? totalSeconds : null;
-};
-
-const formatTimerSeconds = (totalSeconds: number) => {
-  const h = Math.floor(totalSeconds / 3600);
-  const m = Math.floor((totalSeconds % 3600) / 60);
-  const s = totalSeconds % 60;
-
-  if (h > 0) {
-    return `${h}:${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
-  }
-  return `${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
-};
 
 const playTimerChime = () => {
   try {
@@ -97,6 +62,10 @@ const playTimerChime = () => {
     gain2.connect(ctx.destination);
     osc2.start(now + 0.2);
     osc2.stop(now + 0.8);
+
+    setTimeout(() => {
+      ctx.close().catch(() => {});
+    }, 1000);
   } catch {
     // AudioContext permission guard
   }
@@ -279,25 +248,36 @@ export default function CookingMode({
   }, [currentStep, currentInstruction]);
 
   useEffect(() => {
-    if (timerRunning && timeLeft > 0) {
-      timerRef.current = setInterval(() => {
-        setTimeLeft((prev) => {
-          if (prev <= 1) {
-            clearInterval(timerRef.current!);
-            setTimerRunning(false);
-            playTimerChime();
-            return 0;
-          }
-          return prev - 1;
-        });
-      }, 1000);
-    } else if (timerRef.current) {
-      clearInterval(timerRef.current);
+    if (!timerRunning) {
+      if (timerRef.current) {
+        clearInterval(timerRef.current);
+        timerRef.current = null;
+      }
+      return;
     }
+
+    timerRef.current = setInterval(() => {
+      setTimeLeft((prev) => {
+        if (prev <= 1) {
+          if (timerRef.current) {
+            clearInterval(timerRef.current);
+            timerRef.current = null;
+          }
+          setTimerRunning(false);
+          playTimerChime();
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+
     return () => {
-      if (timerRef.current) clearInterval(timerRef.current);
+      if (timerRef.current) {
+        clearInterval(timerRef.current);
+        timerRef.current = null;
+      }
     };
-  }, [timerRunning, timeLeft]);
+  }, [timerRunning]);
 
   const handlePrev = () => {
     if (isFinished) {
@@ -536,7 +516,32 @@ export default function CookingMode({
               }
             }}
           >
-            {!isFinished ? (
+            {totalSteps === 0 ? (
+              <motion.div
+                key="empty-steps"
+                initial={{ opacity: 0, y: 12 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0 }}
+                className="text-center py-12 space-y-4"
+              >
+                <p className="font-serif text-3xl font-semibold text-foreground">
+                  No steps listed yet
+                </p>
+                <p className="text-sm text-muted-foreground max-w-sm mx-auto">
+                  This recipe doesn&apos;t have step-by-step instructions yet. You can still view the
+                  ingredients drawer or exit cooking mode.
+                </p>
+                <div className="pt-2">
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="h-10 px-5 rounded-full bg-foreground text-background text-sm font-medium hover:opacity-85 cursor-pointer"
+                  >
+                    Exit Cooking Mode
+                  </button>
+                </div>
+              </motion.div>
+            ) : !isFinished ? (
               <motion.div
                 key={currentStep}
                 initial={{ opacity: 0, x: direction * 24 }}
@@ -802,7 +807,7 @@ export default function CookingMode({
             })}
           </div>
 
-          {!isFinished ? (
+          {totalSteps > 0 && !isFinished ? (
             <button
               type="button"
               onClick={handleNext}

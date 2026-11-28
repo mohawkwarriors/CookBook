@@ -89,6 +89,44 @@ const COOK_TIME_PRESETS = [
   { label: "4 hr", mins: 240 },
 ];
 
+interface FormIngredient extends Ingredient {
+  amountText: string;
+}
+
+function formatAmountInput(amount: number | undefined): string {
+  if (typeof amount !== "number" || !Number.isFinite(amount) || amount === 0) return "";
+  return String(amount);
+}
+
+function toFormIngredients(list?: Ingredient[] | null): FormIngredient[] {
+  if (!list || list.length === 0) {
+    return [{ name: "", amount: 1, unit: "", amountText: "1" }];
+  }
+  return list.map((item) => ({
+    ...item,
+    amountText: formatAmountInput(item.amount),
+  }));
+}
+
+function parseIngredientAmount(amountText: string, fallbackAmount: number): number {
+  const trimmed = amountText.trim();
+  if (!trimmed) return 0;
+  // Support simple ASCII fractions like "1/2" or mixed "1 1/2" as well as decimals like "0.5"
+  const mixedMatch = trimmed.match(/^(\d+)\s+(\d+)\/(\d+)$/);
+  if (mixedMatch) {
+    const denom = parseInt(mixedMatch[3], 10);
+    if (denom > 0) return parseInt(mixedMatch[1], 10) + parseInt(mixedMatch[2], 10) / denom;
+  }
+  const fracMatch = trimmed.match(/^(\d+)\/(\d+)$/);
+  if (fracMatch) {
+    const denom = parseInt(fracMatch[2], 10);
+    if (denom > 0) return parseInt(fracMatch[1], 10) / denom;
+  }
+  const parsed = parseFloat(trimmed);
+  if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+  return Number.isFinite(fallbackAmount) && fallbackAmount >= 0 ? fallbackAmount : 0;
+}
+
 export default function RecipeFormModal({
   onClose,
   onSave,
@@ -146,7 +184,7 @@ export default function RecipeFormModal({
     setCookMinutes(mins > 0 ? String(mins) : "");
   };
   const [servings, setServings] = useState<number>(4);
-  const [ingredients, setIngredients] = useState<Ingredient[]>([{ name: "", amount: 1, unit: "" }]);
+  const [ingredients, setIngredients] = useState<FormIngredient[]>(() => toFormIngredients());
   const [instructions, setInstructions] = useState<string[]>([""]);
   const [imageUrl, setImageUrl] = useState("");
   const [coverPreviewError, setCoverPreviewError] = useState(false);
@@ -172,6 +210,8 @@ export default function RecipeFormModal({
   const scrapeAbortRef = useRef<AbortController | null>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
   const pendingFocusTitleRef = useRef(false);
+  const standInRequestIdRef = useRef(0);
+  const loadedRecipeKeyRef = useRef<string | null | undefined>(undefined);
 
   const cancelInFlightScrape = () => {
     if (scrapeAbortRef.current) {
@@ -205,20 +245,36 @@ export default function RecipeFormModal({
   ) => {
     const q = queryText.trim();
     if (!q) return;
+    const reqId = ++standInRequestIdRef.current;
     setIsLoadingStandIns(true);
     setFailedStandIns(new Set());
     setFallbackStandIns(new Set());
     setStandInDiagnostic(null);
     try {
       const result = await searchStandInPhotosDetailed(q, cuisineText, 10, { forceRefresh });
+      if (standInRequestIdRef.current !== reqId) return;
       setStandInPhotos(result.photos);
       setStandInDiagnostic(result.diagnostic || null);
     } finally {
-      setIsLoadingStandIns(false);
+      if (standInRequestIdRef.current === reqId) {
+        setIsLoadingStandIns(false);
+      }
     }
   };
 
   useEffect(() => {
+    // Key by recipe identity so live Firestore snapshot updates to the same
+    // recipe never reset unsaved edits in progress.
+    const nextKey = editingRecipe
+      ? editingRecipe.id
+        ? `edit:${editingRecipe.id}`
+        : `draft:${editingRecipe.title || ""}:${editingRecipe.sourceUrl || ""}`
+      : null;
+    if (loadedRecipeKeyRef.current === nextKey) {
+      return;
+    }
+    loadedRecipeKeyRef.current = nextKey;
+
     cancelInFlightScrape();
     if (editingRecipe) {
       setTitle(editingRecipe.title || "");
@@ -229,11 +285,7 @@ export default function RecipeFormModal({
       setMealType(normalizeMealType(editingRecipe.mealType));
       setCookingTime(editingRecipe.cookingTime || 30);
       setServings(Math.max(1, Math.round(editingRecipe.servings || 4)));
-      setIngredients(
-        editingRecipe.ingredients && editingRecipe.ingredients.length > 0
-          ? editingRecipe.ingredients
-          : [{ name: "", amount: 1, unit: "" }]
-      );
+      setIngredients(toFormIngredients(editingRecipe.ingredients));
       setInstructions(
         editingRecipe.instructions && editingRecipe.instructions.length > 0
           ? editingRecipe.instructions
@@ -260,7 +312,7 @@ export default function RecipeFormModal({
       setMealType("Main");
       setCookingTime(30);
       setServings(4);
-      setIngredients([{ name: "", amount: 1, unit: "" }]);
+      setIngredients(toFormIngredients());
       setInstructions([""]);
       setImageUrl("");
       setNotes("");
@@ -305,11 +357,7 @@ export default function RecipeFormModal({
     setMealType(normalizeMealType(topRecipe.mealType));
     setCookingTime(topRecipe.cookingTime || 30);
     setServings(Math.max(1, Math.round(topRecipe.servings || 4)));
-    setIngredients(
-      topRecipe.ingredients && topRecipe.ingredients.length > 0
-        ? topRecipe.ingredients
-        : [{ name: "", amount: 1, unit: "" }]
-    );
+    setIngredients(toFormIngredients(topRecipe.ingredients));
     setInstructions(
       topRecipe.instructions && topRecipe.instructions.length > 0
         ? topRecipe.instructions
@@ -434,7 +482,7 @@ export default function RecipeFormModal({
       setMealType(normalizeMealType(parsed.mealType));
       setCookingTime(parsed.cookingTime || 30);
       setServings(Math.max(1, Math.round(parsed.servings || 4)));
-      setIngredients(parsedIngredients);
+      setIngredients(toFormIngredients(parsedIngredients));
       setInstructions(parsedInstructions.length > 0 ? parsedInstructions : [""]);
       const resolvedSourceUrl = sanitizeHttpUrl(parsed.sourceUrl || normalizedInput);
       setNotes(stripWebsiteSourceNotes(parsed.notes, resolvedSourceUrl));
@@ -483,12 +531,24 @@ export default function RecipeFormModal({
     }
   };
 
-  const handleAddIngredient = () => setIngredients((prev) => [...prev, { name: "", amount: 1, unit: "" }]);
-  const handleRemoveIngredient = (index: number) => setIngredients((prev) => prev.filter((_, i) => i !== index));
-  const handleIngredientChange = (index: number, field: keyof Ingredient, value: string | number) => {
+  const handleAddIngredient = () =>
+    setIngredients((prev) => [...prev, { name: "", amount: 1, unit: "", amountText: "1" }]);
+  const handleRemoveIngredient = (index: number) =>
+    setIngredients((prev) => prev.filter((_, i) => i !== index));
+  const handleIngredientChange = (
+    index: number,
+    field: keyof FormIngredient,
+    value: string | number
+  ) => {
     setIngredients((prev) => {
       const next = [...prev];
-      next[index] = { ...next[index], [field]: value };
+      if (field === "amountText") {
+        const raw = String(value);
+        const parsed = parseIngredientAmount(raw, 0);
+        next[index] = { ...next[index], amountText: raw, amount: parsed };
+      } else {
+        next[index] = { ...next[index], [field]: value };
+      }
       return next;
     });
   };
@@ -511,8 +571,9 @@ export default function RecipeFormModal({
       .filter((i) => i.name && i.name.trim() !== "")
       .map((i) => ({
         name: i.name.trim(),
-        amount: Number.isFinite(i.amount) && i.amount >= 0 ? i.amount : 0,
+        amount: parseIngredientAmount(i.amountText, i.amount),
         unit: i.unit ? i.unit.trim() : "",
+        ...(i.group ? { group: i.group } : {}),
       }));
 
     const filteredInstructions = instructions
@@ -554,7 +615,6 @@ export default function RecipeFormModal({
       }
 
       await onSave(recipeToSave);
-      onClose();
     } catch (err) {
       console.error("Error saving recipe:", err);
       setFormError("Failed to save recipe. Please try again.");
@@ -1300,13 +1360,17 @@ export default function RecipeFormModal({
                     />
                     <div className="flex gap-2 items-center">
                       <input
-                        type="number"
+                        type="text"
+                        inputMode="decimal"
                         aria-label={`Ingredient ${index + 1} quantity`}
                         placeholder="Qty"
-                        step="any"
-                        min="0"
-                        value={ingredient.amount === 0 ? "" : ingredient.amount}
-                        onChange={(e) => handleIngredientChange(index, "amount", parseFloat(e.target.value) || 0)}
+                        value={ingredient.amountText}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          if (/^[0-9./\s]*$/.test(raw)) {
+                            handleIngredientChange(index, "amountText", raw);
+                          }
+                        }}
                         className="w-20 h-11 sm:h-10 px-2.5 bg-card text-foreground border border-border rounded-xl text-base sm:text-sm text-center tabular-nums placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring"
                       />
                       <input
