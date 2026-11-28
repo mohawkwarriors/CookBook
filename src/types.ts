@@ -7,6 +7,8 @@ export interface Ingredient {
 
 export interface Recipe {
   id?: string;
+  slug?: string;
+  previousSlugs?: string[];
   title: string;
   description: string;
   cuisine: string; // e.g. "Desi", "Persian", "Italian", "Mexican", "Asian", "American", "Mediterranean", "Middle Eastern", "Other"
@@ -53,6 +55,7 @@ export interface RecipeFilters {
 
 export interface RecipeCollection {
   id: string;
+  slug?: string;
   name: string;
   recipeIds: string[];
   createdAt: string;

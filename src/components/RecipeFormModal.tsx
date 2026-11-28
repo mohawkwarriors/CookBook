@@ -286,7 +286,7 @@ export default function RecipeFormModal({
     setIsUploadingImage(true);
     setImageError(null);
     try {
-      const compressedDataUrl = await compressImageFile(file, 900, 0.8);
+      const compressedDataUrl = await compressImageFile(file);
       setImageUrl(compressedDataUrl);
     } catch (err: any) {
       setImageError(err?.message || "Failed to process image. Please try another file.");

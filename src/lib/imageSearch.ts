@@ -12,10 +12,15 @@ export interface StandInSearchResult {
 }
 
 /**
- * Compresses a user-selected image File to a lightweight JPEG data URL
- * (max 900px dimension, ~45-100KB) so it stores reliably inside Firestore documents.
+ * Compresses a user-selected image File to a lightweight WebP (with JPEG fallback) data URL
+ * (max 720px dimension, targeting <= 60KB) so custom uploads stay compact inside Firestore.
  */
-export async function compressImageFile(file: File, maxDimension = 900, quality = 0.8): Promise<string> {
+export async function compressImageFile(
+  file: File,
+  maxDimension = 720,
+  quality = 0.78,
+  targetMaxBytes = 60_000
+): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error("Could not read image file."));
@@ -43,7 +48,25 @@ export async function compressImageFile(file: File, maxDimension = 900, quality 
           return;
         }
         ctx.drawImage(img, 0, 0, width, height);
-        const dataUrl = canvas.toDataURL("image/jpeg", quality);
+
+        // Prefer WebP when supported by the browser canvas encoder; fall back to JPEG.
+        const encode = (q: number): string => {
+          const webp = canvas.toDataURL("image/webp", q);
+          if (webp.startsWith("data:image/webp")) {
+            return webp;
+          }
+          return canvas.toDataURL("image/jpeg", q);
+        };
+
+        let currentQuality = quality;
+        let dataUrl = encode(currentQuality);
+
+        // Adaptively step down quality if needed to stay under targetMaxBytes (~base64 length * 0.75)
+        while (dataUrl.length * 0.75 > targetMaxBytes && currentQuality > 0.45) {
+          currentQuality = Math.max(0.45, Number((currentQuality - 0.1).toFixed(2)));
+          dataUrl = encode(currentQuality);
+        }
+
         resolve(dataUrl);
       };
       img.src = reader.result as string;

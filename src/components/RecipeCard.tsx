@@ -1,25 +1,33 @@
-import React, { useState, useEffect } from "react";
-import { motion } from "motion/react";
+import React, { useState, useEffect, memo } from "react";
 import { Clock, ChevronRight, Bookmark } from "lucide-react";
 import { Recipe } from "../types";
 import RecipeIcon from "./RecipeIcon";
 import { formatTime, getMealTypeColor } from "../lib/utils";
 
+export type CardImagePriority = "lcp" | "eager" | "lazy";
+
 interface RecipeCardProps {
-  key?: string | number;
   recipe: Recipe;
+  href: string;
   onView: (recipe: Recipe) => void;
   viewMode?: "grid" | "list";
   isBookmarked?: boolean;
   onBookmark?: (recipe: Recipe) => void;
+  imagePriority?: CardImagePriority;
 }
 
-export default function RecipeCard({
+function isModifiedLinkClick(e: React.MouseEvent<HTMLAnchorElement>): boolean {
+  return e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0;
+}
+
+const RecipeCard = memo(function RecipeCard({
   recipe,
+  href,
   onView,
   viewMode = "grid",
   isBookmarked = false,
   onBookmark,
+  imagePriority = "lazy",
 }: RecipeCardProps) {
   const [imgFailed, setImgFailed] = useState(false);
 
@@ -29,29 +37,31 @@ export default function RecipeCard({
 
   const hasImage = Boolean(recipe.imageUrl) && !imgFailed;
 
-  const handleCardKeyDown = (e: React.KeyboardEvent) => {
-    if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
-      e.preventDefault();
-      onView(recipe);
-    }
+  const handleLinkClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
+    if (isModifiedLinkClick(e)) return;
+    e.preventDefault();
+    onView(recipe);
   };
+
+  // Follow modern image priority rules:
+  // - LCP (first 1-2 cards): fetchPriority="high", no loading="lazy"
+  // - Above-fold eager: omit both attributes so browser uses default eager priority
+  // - Below-fold lazy: loading="lazy" only, omit fetchPriority
+  const imgLoadingAttr = imagePriority === "lazy" ? ("lazy" as const) : undefined;
+  const imgFetchPriorityAttr = imagePriority === "lcp" ? ("high" as const) : undefined;
 
   if (viewMode === "list") {
     return (
-      <motion.div
-        role="button"
-        tabIndex={0}
-        onClick={() => onView(recipe)}
-        onKeyDown={handleCardKeyDown}
-        whileTap={{ scale: 0.992 }}
-        className="group cursor-pointer flex items-center gap-3.5 p-2.5 rounded-xl border border-border/80 bg-card hover:bg-secondary/60 hover:border-foreground/15 transition-all select-none focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
-      >
+      <article className="relative group flex items-center gap-3.5 p-2.5 rounded-xl border border-border/80 bg-card hover:bg-secondary/60 hover:border-foreground/15 active:scale-[0.992] transition-all select-none has-[a:focus-visible]:outline-2 has-[a:focus-visible]:outline-ring has-[a:focus-visible]:outline-offset-2">
         <div className="w-14 h-14 shrink-0 overflow-hidden rounded-lg bg-muted relative">
           {hasImage ? (
             <img
               src={recipe.imageUrl}
               alt={recipe.title}
               referrerPolicy="no-referrer"
+              loading={imgLoadingAttr}
+              fetchPriority={imgFetchPriorityAttr}
+              decoding="async"
               onError={() => setImgFailed(true)}
               className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300 ease-out"
             />
@@ -62,7 +72,13 @@ export default function RecipeCard({
 
         <div className="flex-1 min-w-0">
           <h3 className="font-serif text-[17px] font-semibold text-foreground truncate group-hover:text-primary-dark transition-colors">
-            {recipe.title}
+            <a
+              href={href}
+              onClick={handleLinkClick}
+              className="after:absolute after:inset-0 after:rounded-xl focus:outline-none"
+            >
+              {recipe.title}
+            </a>
           </h3>
           <div className="mt-1 flex items-center gap-2 text-xs text-muted-foreground">
             {recipe.mealType && (
@@ -90,7 +106,7 @@ export default function RecipeCard({
               e.stopPropagation();
               onBookmark(recipe);
             }}
-            className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+            className={`relative z-10 w-9 h-9 rounded-full flex items-center justify-center transition-colors cursor-pointer shrink-0 focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2 ${
               isBookmarked
                 ? "text-foreground bg-secondary"
                 : "text-muted-foreground/70 hover:text-foreground hover:bg-secondary"
@@ -105,19 +121,12 @@ export default function RecipeCard({
         )}
 
         <ChevronRight className="w-4 h-4 text-muted-foreground/50 group-hover:text-foreground group-hover:translate-x-0.5 transition-all shrink-0 mr-1" />
-      </motion.div>
+      </article>
     );
   }
 
   return (
-    <motion.article
-      role="button"
-      tabIndex={0}
-      onClick={() => onView(recipe)}
-      onKeyDown={handleCardKeyDown}
-      whileTap={{ scale: 0.985, transition: { duration: 0.1 } }}
-      className="group cursor-pointer flex flex-col select-none h-full rounded-xl focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
-    >
+    <article className="relative group flex flex-col select-none h-full rounded-xl active:scale-[0.985] transition-transform duration-100 has-[a:focus-visible]:outline-2 has-[a:focus-visible]:outline-ring has-[a:focus-visible]:outline-offset-2">
       {/* Cook Well 4:5 Portrait Cover Frame */}
       <div className="relative aspect-[4/5] w-full overflow-hidden rounded-xl bg-muted border border-border/50">
         {hasImage ? (
@@ -126,6 +135,9 @@ export default function RecipeCard({
               src={recipe.imageUrl}
               alt={recipe.title}
               referrerPolicy="no-referrer"
+              loading={imgLoadingAttr}
+              fetchPriority={imgFetchPriorityAttr}
+              decoding="async"
               onError={() => setImgFailed(true)}
               className="w-full h-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.03]"
             />
@@ -139,7 +151,7 @@ export default function RecipeCard({
           />
         )}
 
-        {/* Top-Right Bookmark Action */}
+        {/* Top-Right Bookmark Action (sits above stretched link via z-10) */}
         {onBookmark && (
           <button
             type="button"
@@ -147,7 +159,7 @@ export default function RecipeCard({
               e.stopPropagation();
               onBookmark(recipe);
             }}
-            className={`absolute top-2 right-2 w-9 h-9 rounded-full flex items-center justify-center backdrop-blur-md transition-all cursor-pointer active:scale-90 ${
+            className={`absolute top-2 right-2 z-10 w-9 h-9 rounded-full flex items-center justify-center backdrop-blur-md transition-all cursor-pointer active:scale-90 focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2 ${
               isBookmarked
                 ? "bg-foreground text-background shadow-sm opacity-100"
                 : hasImage
@@ -166,7 +178,7 @@ export default function RecipeCard({
         {/* Minimal Frosted Time Pill */}
         {recipe.cookingTime > 0 && (
           <div
-            className={`absolute bottom-2.5 left-2.5 inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium tabular-nums backdrop-blur-md ${
+            className={`pointer-events-none absolute bottom-2.5 left-2.5 inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium tabular-nums backdrop-blur-md ${
               hasImage
                 ? "bg-black/55 text-white"
                 : "bg-background/85 dark:bg-black/45 text-foreground dark:text-[#F7F1E8] border border-border/60 dark:border-white/12 shadow-[0_1px_2px_rgba(0,0,0,0.04)]"
@@ -184,7 +196,13 @@ export default function RecipeCard({
           title={recipe.title}
           className="font-serif text-[18px] sm:text-[19px] font-semibold text-foreground leading-[1.25] tracking-[-0.01em] truncate group-hover:text-primary-dark transition-colors"
         >
-          {recipe.title}
+          <a
+            href={href}
+            onClick={handleLinkClick}
+            className="after:absolute after:inset-0 after:rounded-xl focus:outline-none"
+          >
+            {recipe.title}
+          </a>
         </h3>
         <div className="flex items-center flex-nowrap gap-1.5 text-xs text-muted-foreground min-w-0">
           {recipe.mealType && (
@@ -203,6 +221,8 @@ export default function RecipeCard({
           )}
         </div>
       </div>
-    </motion.article>
+    </article>
   );
-}
+});
+
+export default RecipeCard;

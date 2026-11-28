@@ -222,3 +222,14 @@ body {
   }
 }
 
+/* Defer layout/paint strictly for below-the-fold recipe cards */
+.recipe-card-deferred {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 320px;
+}
+
+.recipe-list-deferred {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 76px;
+}
+

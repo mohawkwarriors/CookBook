@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
+import React, { useState, useEffect, useMemo, useRef, useCallback, Suspense, useDeferredValue } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import {
   collection,
@@ -9,15 +9,12 @@ import {
   doc,
   query,
   orderBy,
+  writeBatch,
 } from "firebase/firestore";
 import { db } from "./lib/firebase";
 import { Recipe, MealPlanEntry, RecipeFilters, RecipeCollection } from "./types";
 import RecipeCard from "./components/RecipeCard";
 import RecipeModal from "./components/RecipeModal";
-import RecipeFormModal from "./components/RecipeFormModal";
-import MealPlanner from "./components/MealPlanner";
-import RecipeBuilderGame from "./components/RecipeBuilderGame";
-import CollectionPickerModal from "./components/CollectionPickerModal";
 import CookbookLogo from "./components/CookbookLogo";
 import { PWAInstallPopup } from "./components/PWAInstallPopup";
 import { OfflineIndicator } from "./components/OfflineIndicator";
@@ -25,7 +22,22 @@ import { APP_VERSION, BUILD_DATE, BUILD_ID } from "./version";
 import { useBodyScrollLock } from "./hooks/useBodyScrollLock";
 import { useDialogFocusTrap } from "./hooks/useDialogFocusTrap";
 import { getMealTypeButtonColor } from "./lib/utils";
-import { STARTER_RECIPES } from "./data/starterRecipes";
+import { lazyWithRetry, ViewErrorBoundary } from "./lib/lazyWithRetry";
+import {
+  useAppRoute,
+  buildRecipePath,
+  buildCollectionPath,
+  buildEditRecipePath,
+} from "./lib/router";
+import {
+  slugifyTitle,
+  getRecipeSlug,
+  generateUniqueSlug,
+  findRecipeBySlugOrId,
+  getCollectionSlug,
+  findCollectionBySlugOrId,
+} from "./lib/slugs";
+import { buildRecipeSearchIndex, matchesSearchQuery } from "./lib/recipeSearch";
 import {
   BookOpen,
   Plus,
@@ -50,7 +62,16 @@ import {
   Trash2,
   Check,
   Loader2,
+  Link2,
 } from "lucide-react";
+
+const MealPlanner = lazyWithRetry(() => import("./components/MealPlanner"), "meal-planner");
+const RecipeFormModal = lazyWithRetry(() => import("./components/RecipeFormModal"), "recipe-form");
+const RecipeBuilderGame = lazyWithRetry(() => import("./components/RecipeBuilderGame"), "recipe-builder");
+const CollectionPickerModal = lazyWithRetry(
+  () => import("./components/CollectionPickerModal"),
+  "collection-picker"
+);
 
 const INITIAL_FILTERS: RecipeFilters = {
   searchQuery: "",
@@ -59,27 +80,7 @@ const INITIAL_FILTERS: RecipeFilters = {
   maxCookingTime: 9999,
 };
 
-const recipeListContainerVariants = {
-  hidden: { opacity: 0 },
-  visible: {
-    opacity: 1,
-    transition: {
-      staggerChildren: 0.03,
-    },
-  },
-};
-
-const recipeCardVariants = {
-  hidden: { opacity: 0, y: 12 },
-  visible: {
-    opacity: 1,
-    y: 0,
-    transition: {
-      duration: 0.28,
-      ease: [0.22, 1, 0.36, 1] as const,
-    },
-  },
-};
+const PAGE_SIZE = 24;
 
 const CUISINES = [
   "All", "Desi", "Persian", "Middle Eastern", "American", "Italian", "Mexican",
@@ -88,9 +89,12 @@ const CUISINES = [
 
 const MEAL_TYPE_CHIPS = ["Main", "Starter", "Side", "Dessert", "Snack", "Drink"] as const;
 
-const PRESET_RECIPES: Recipe[] = STARTER_RECIPES;
-
 type SortOrder = "newest" | "quickest" | "az";
+
+async function loadStarterRecipes(): Promise<Recipe[]> {
+  const mod = await import("./data/starterRecipes");
+  return mod.STARTER_RECIPES;
+}
 
 function readCachedRecipes(): Recipe[] | null {
   try {
@@ -157,14 +161,14 @@ function readCachedMeals(): MealPlanEntry[] | null {
 }
 
 export default function App() {
+  const { route, navigate, goBackOr } = useAppRoute();
   const initialCachedRecipes = useMemo(() => readCachedRecipes(), []);
   const initialCachedMeals = useMemo(() => readCachedMeals(), []);
   const initiallyOffline = typeof navigator !== "undefined" && navigator.onLine === false;
 
-  const [recipes, setRecipes] = useState<Recipe[]>(() => {
-    if (initialCachedRecipes !== null) return initialCachedRecipes;
-    return initiallyOffline ? PRESET_RECIPES : [];
-  });
+  const [recipes, setRecipes] = useState<Recipe[]>(() =>
+    initialCachedRecipes !== null ? initialCachedRecipes : []
+  );
   const [mealPlan, setMealPlan] = useState<MealPlanEntry[]>(() =>
     initialCachedMeals !== null ? initialCachedMeals : []
   );
@@ -188,7 +192,6 @@ export default function App() {
     return [];
   });
   const [collectionsUsingLocal, setCollectionsUsingLocal] = useState(true);
-  const [activeCollectionId, setActiveCollectionId] = useState<string | null>(null);
   const [bookmarkTargetRecipe, setBookmarkTargetRecipe] = useState<Recipe | null>(null);
   const [isAddingCollection, setIsAddingCollection] = useState(false);
   const [newCollectionName, setNewCollectionName] = useState("");
@@ -196,14 +199,15 @@ export default function App() {
   const [sortOrder, setSortOrder] = useState<SortOrder>("newest");
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
   const [showMoreFilters, setShowMoreFilters] = useState(false);
-  const [currentTab, setCurrentTab] = useState<"recipes" | "mealPlan" | "builder" | "addRecipe">("recipes");
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
 
   // Sidebar states (desktop collapse + mobile drawer)
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   // Loading & Fallback states
-  const [loadingRecipes, setLoadingRecipes] = useState(() => initialCachedRecipes === null && !initiallyOffline);
+  const [loadingRecipes, setLoadingRecipes] = useState(() => initialCachedRecipes === null);
   const [loadingMeals, setLoadingMeals] = useState(() => initialCachedMeals === null && !initiallyOffline);
   const [isUsingLocalStorage, setIsUsingLocalStorage] = useState(false);
 
@@ -235,17 +239,167 @@ export default function App() {
     }
   }, [isDarkMode]);
 
-  // Modals
-  const [isDetailOpen, setIsDetailOpen] = useState(false);
-  const [activeRecipe, setActiveRecipe] = useState<Recipe | null>(null);
-  const [editingRecipe, setEditingRecipe] = useState<Recipe | null>(null);
+  // Ephemeral preview / draft states (for unsaved RecipeBuilderGame outputs)
+  const [ephemeralPreviewRecipe, setEphemeralPreviewRecipe] = useState<Recipe | null>(null);
+  const [draftRecipe, setDraftRecipe] = useState<Recipe | null>(null);
   const [isSavingRecipe, setIsSavingRecipe] = useState(false);
+  const [isBackfillingSlugs, setIsBackfillingSlugs] = useState(false);
   const returnTargetRef = useRef<{ scrollY: number; recipeId?: string } | null>(null);
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
   const [isAdminPanelOpen, setIsAdminPanelOpen] = useState(false);
   const [adminFeedback, setAdminFeedback] = useState<string | null>(null);
   const [isSyncingLocal, setIsSyncingLocal] = useState(false);
   const [passcode, setPasscode] = useState("");
+
+  // Derived navigation state from URL route
+  const currentTab: "recipes" | "mealPlan" | "builder" | "addRecipe" =
+    route.kind === "planner"
+      ? "mealPlan"
+      : route.kind === "builder"
+      ? "builder"
+      : route.kind === "add" || route.kind === "edit"
+      ? "addRecipe"
+      : route.kind === "recipe"
+      ? route.backgroundTab
+      : "recipes";
+
+  const activeCollection = useMemo(() => {
+    if (route.kind !== "collection") return null;
+    return findCollectionBySlugOrId(collections, route.param);
+  }, [route, collections]);
+
+  const activeCollectionId = activeCollection?.id ?? null;
+
+  // O(N) slug map built once per recipes update (avoids O(N^2) work inside card render loops)
+  const recipeSlugMap = useMemo(() => {
+    const map = new Map<Recipe, string>();
+    const claimed = new Set<string>();
+    for (const r of recipes) {
+      if (typeof r.slug === "string" && r.slug.trim()) {
+        const s = r.slug.trim().toLowerCase();
+        map.set(r, s);
+        claimed.add(s);
+      }
+      if (Array.isArray(r.previousSlugs)) {
+        for (const prev of r.previousSlugs) {
+          if (typeof prev === "string" && prev.trim()) {
+            claimed.add(prev.trim().toLowerCase());
+          }
+        }
+      }
+    }
+    for (const r of recipes) {
+      if (map.has(r)) continue;
+      const base = slugifyTitle(r.title);
+      if (!claimed.has(base)) {
+        map.set(r, base);
+        claimed.add(base);
+      } else {
+        let suffix = 2;
+        while (claimed.has(`${base}-${suffix}`)) suffix += 1;
+        const candidate = `${base}-${suffix}`;
+        map.set(r, candidate);
+        claimed.add(candidate);
+      }
+    }
+    return map;
+  }, [recipes]);
+
+  const getSlugForRecipe = useCallback(
+    (recipe: Recipe) => recipeSlugMap.get(recipe) ?? getRecipeSlug(recipe, recipes),
+    [recipeSlugMap, recipes]
+  );
+
+  const recipeRouteMatch = useMemo(() => {
+    if (route.kind !== "recipe") return null;
+    return findRecipeBySlugOrId(recipes, route.param);
+  }, [route, recipes]);
+
+  const rootFallbackMatch = useMemo(() => {
+    if (route.kind !== "rootFallback") return null;
+    return findRecipeBySlugOrId(recipes, route.param);
+  }, [route, recipes]);
+
+  const editRouteMatch = useMemo(() => {
+    if (route.kind !== "edit") return null;
+    return findRecipeBySlugOrId(recipes, route.param);
+  }, [route, recipes]);
+
+  const activeRecipe = ephemeralPreviewRecipe ?? recipeRouteMatch?.recipe ?? null;
+  const isDetailOpen = Boolean(ephemeralPreviewRecipe) || Boolean(recipeRouteMatch?.recipe);
+  const isCookingModeOpen = route.kind === "recipe" && route.cook && Boolean(recipeRouteMatch?.recipe);
+  const editingRecipe =
+    route.kind === "edit" ? editRouteMatch?.recipe ?? null : route.kind === "add" ? draftRecipe : null;
+
+  const isRecipeDeepLinkLoading =
+    (route.kind === "recipe" && !recipeRouteMatch && loadingRecipes) ||
+    (route.kind === "rootFallback" && !rootFallbackMatch && loadingRecipes);
+
+  const isRecipeNotFound =
+    (route.kind === "recipe" && !recipeRouteMatch && !loadingRecipes) ||
+    (route.kind === "rootFallback" && !rootFallbackMatch && !loadingRecipes);
+
+  // Redirect single-segment root shorthand (e.g. /Focaccia) -> /recipe/focaccia
+  useEffect(() => {
+    if (route.kind === "rootFallback" && rootFallbackMatch) {
+      const canonicalSlug = getSlugForRecipe(rootFallbackMatch.recipe);
+      navigate(buildRecipePath(canonicalSlug), { replace: true });
+    }
+  }, [route, rootFallbackMatch, getSlugForRecipe, navigate]);
+
+  // Canonicalize matched recipe/edit/collection URLs quietly via replaceState
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const currentPath = window.location.pathname.replace(/\/+$/, "") || "/";
+
+    if (route.kind === "recipe" && recipeRouteMatch) {
+      const canonical = buildRecipePath(getSlugForRecipe(recipeRouteMatch.recipe), route.cook);
+      if (currentPath !== canonical) {
+        navigate(canonical, { replace: true, backgroundTab: route.backgroundTab });
+      }
+    } else if (route.kind === "edit" && editRouteMatch) {
+      const canonical = buildEditRecipePath(getSlugForRecipe(editRouteMatch.recipe));
+      if (currentPath !== canonical) {
+        navigate(canonical, { replace: true });
+      }
+    } else if (route.kind === "collection" && activeCollection) {
+      const canonical = buildCollectionPath(getCollectionSlug(activeCollection, collections));
+      if (currentPath !== canonical) {
+        navigate(canonical, { replace: true });
+      }
+    }
+  }, [route, recipeRouteMatch, editRouteMatch, activeCollection, collections, getSlugForRecipe, navigate]);
+
+  // Keep browser tab title synced with the active view / recipe
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    if (activeRecipe) {
+      document.title = isCookingModeOpen
+        ? `Cooking ${activeRecipe.title} — Cookbook`
+        : `${activeRecipe.title} — Cookbook`;
+    } else if (route.kind === "planner") {
+      document.title = "Meal Planner — Cookbook";
+    } else if (route.kind === "builder") {
+      document.title = "Recipe Builder — Cookbook";
+    } else if (route.kind === "add") {
+      document.title = "Add Recipe — Cookbook";
+    } else if (route.kind === "edit") {
+      document.title = editingRecipe ? `Edit ${editingRecipe.title} — Cookbook` : "Edit Recipe — Cookbook";
+    } else if (activeCollection) {
+      document.title = `${activeCollection.name} — Cookbook`;
+    } else if (isRecipeNotFound) {
+      document.title = "Recipe Not Found — Cookbook";
+    } else {
+      document.title = "Cookbook";
+    }
+  }, [activeRecipe, isCookingModeOpen, route.kind, editingRecipe, activeCollection, isRecipeNotFound]);
+
+  // Clear draftRecipe whenever leaving /add
+  useEffect(() => {
+    if (route.kind !== "add" && draftRecipe) {
+      setDraftRecipe(null);
+    }
+  }, [route.kind, draftRecipe]);
 
   const handleAddRecipeTabMount = useCallback((node: HTMLDivElement | null) => {
     if (!node) return;
@@ -360,18 +514,23 @@ export default function App() {
     localStorage.removeItem("cookbook_admin");
     setIsAdmin(false);
     setIsAdminPanelOpen(false);
-    setCurrentTab("recipes");
+    if (
+      route.kind === "planner" ||
+      route.kind === "builder" ||
+      route.kind === "add" ||
+      route.kind === "edit"
+    ) {
+      navigate("/", { replace: true });
+    }
   };
 
   const handleLogoClick = () => {
-    setCurrentTab("recipes");
-    setActiveCollectionId(null);
-    setIsDetailOpen(false);
-    setActiveRecipe(null);
-    setEditingRecipe(null);
+    setEphemeralPreviewRecipe(null);
+    setDraftRecipe(null);
     setFilters(INITIAL_FILTERS);
     setShowMoreFilters(false);
     setMobileMenuOpen(false);
+    navigate("/");
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
@@ -400,14 +559,27 @@ export default function App() {
         if (Array.isArray(imported)) {
           let addedCount = 0;
           const currentTitles = new Set(recipes.map((r) => r.title.trim().toLowerCase()));
+          const runningSlugItems = recipes.map((r) => ({
+            id: r.id,
+            slug: r.slug,
+            previousSlugs: r.previousSlugs,
+            title: r.title,
+          }));
+
           for (const item of imported) {
             if (item && item.title && !currentTitles.has(item.title.trim().toLowerCase())) {
               const { id, ...cleanItem } = item;
+              const slug =
+                typeof cleanItem.slug === "string" && cleanItem.slug.trim()
+                  ? generateUniqueSlug(cleanItem.slug, runningSlugItems)
+                  : generateUniqueSlug(cleanItem.title, runningSlugItems);
               await addDoc(collection(db, "recipes"), {
                 ...cleanItem,
+                slug,
                 createdAt: cleanItem.createdAt || new Date().toISOString(),
               });
               currentTitles.add(cleanItem.title.trim().toLowerCase());
+              runningSlugItems.push({ id: undefined, slug, previousSlugs: undefined, title: cleanItem.title });
               addedCount++;
             }
           }
@@ -446,12 +618,21 @@ export default function App() {
       if (missing.length === 0) {
         setAdminFeedback("All recipes in local cache are already synced to Firestore!");
       } else {
+        const runningSlugItems = recipes.map((r) => ({
+          id: r.id,
+          slug: r.slug,
+          previousSlugs: r.previousSlugs,
+          title: r.title,
+        }));
         for (const item of missing) {
           const { id, ...cleanItem } = item;
+          const slug = generateUniqueSlug(cleanItem.title, runningSlugItems);
           await addDoc(collection(db, "recipes"), {
             ...cleanItem,
+            slug,
             createdAt: cleanItem.createdAt || new Date().toISOString(),
           });
+          runningSlugItems.push({ id: undefined, slug, previousSlugs: undefined, title: cleanItem.title });
         }
         setAdminFeedback(`Recovered and uploaded ${missing.length} local recipe(s) to Firestore!`);
       }
@@ -462,25 +643,80 @@ export default function App() {
     }
   };
 
-  const loadRecipesFromLocalStorage = () => {
+  const handleBackfillSlugs = async () => {
+    if (isUsingLocalStorage) {
+      setAdminFeedback("Connect to Firestore first to backfill permanent URL slugs.");
+      return;
+    }
+    setIsBackfillingSlugs(true);
+    try {
+      const missing = recipes.filter(
+        (r): r is Recipe & { id: string } =>
+          Boolean(r.id) && (!r.slug || !r.slug.trim())
+      );
+      if (missing.length === 0) {
+        setAdminFeedback("All recipes already have permanent URL slugs!");
+        return;
+      }
+
+      const runningSlugItems = recipes.map((r) => ({
+        id: r.id,
+        slug: r.slug,
+        previousSlugs: r.previousSlugs,
+        title: r.title,
+      }));
+
+      const CHUNK_SIZE = 450;
+      let updatedCount = 0;
+
+      for (let i = 0; i < missing.length; i += CHUNK_SIZE) {
+        const chunk = missing.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        for (const recipe of chunk) {
+          const slug = generateUniqueSlug(recipe.title, runningSlugItems, recipe.id);
+          batch.update(doc(db, "recipes", recipe.id), { slug });
+          const existingEntry = runningSlugItems.find((x) => x.id === recipe.id);
+          if (existingEntry) {
+            existingEntry.slug = slug;
+          } else {
+            runningSlugItems.push({ id: recipe.id, slug, previousSlugs: recipe.previousSlugs, title: recipe.title });
+          }
+          updatedCount += 1;
+        }
+        await batch.commit();
+      }
+
+      setAdminFeedback(`Saved permanent URL slugs for ${updatedCount} recipe(s)!`);
+    } catch (err) {
+      setAdminFeedback("Slug backfill error: " + String(err));
+    } finally {
+      setIsBackfillingSlugs(false);
+    }
+  };
+
+  const loadRecipesFromLocalStorage = useCallback(() => {
     setIsUsingLocalStorage(true);
     const cached = readCachedRecipes();
     if (cached && cached.length > 0) {
       setRecipes(cached);
+      setLoadingRecipes(false);
     } else {
-      setRecipes(PRESET_RECIPES);
-      try {
-        localStorage.setItem("zest_recipes", JSON.stringify(PRESET_RECIPES));
-      } catch {}
+      loadStarterRecipes()
+        .then((starters) => {
+          setRecipes((prev) => (prev.length > 0 ? prev : starters));
+        })
+        .catch(() => {})
+        .finally(() => {
+          setLoadingRecipes(false);
+        });
     }
-    setLoadingRecipes(false);
-  };
+  }, []);
 
-  const loadMealsFromLocalStorage = () => {
+  const loadMealsFromLocalStorage = useCallback(() => {
     const cached = readCachedMeals();
     setMealPlan(cached ?? []);
     setLoadingMeals(false);
-  };
+  }, []);
 
   useEffect(() => {
     let unsubscribeRecipes = () => {};
@@ -491,25 +727,37 @@ export default function App() {
     const fallbackTimer = setTimeout(() => {
       if (!recipesSnapshotReceived) {
         const cached = readCachedRecipes();
-        if (cached === null) {
-          setRecipes((prev) => (prev.length > 0 ? prev : PRESET_RECIPES));
+        if (cached && cached.length > 0) {
+          setRecipes((prev) => (prev.length > 0 ? prev : cached));
+          setLoadingRecipes(false);
+        } else {
+          loadStarterRecipes()
+            .then((starters) => {
+              setRecipes((prev) => (prev.length > 0 ? prev : starters));
+            })
+            .catch(() => {})
+            .finally(() => {
+              setLoadingRecipes(false);
+            });
         }
-        setLoadingRecipes(false);
       }
       if (!mealsSnapshotReceived) {
         setLoadingMeals(false);
       }
-    }, 4000);
+    }, 4500);
 
     try {
       const qRecipes = query(collection(db, "recipes"), orderBy("createdAt", "desc"));
       unsubscribeRecipes = onSnapshot(
         qRecipes,
         (snapshot) => {
+          // Guard against cold deep-link false 404 flashes: when IndexedDB cache is initially empty
+          // and the browser is online, keep loadingRecipes=true until the server snapshot arrives.
           if (snapshot.metadata.fromCache && snapshot.empty) {
-            recipesSnapshotReceived = true;
-            setRecipes((prev) => (prev.length > 0 ? prev : (readCachedRecipes() ?? PRESET_RECIPES)));
-            setLoadingRecipes(false);
+            if (typeof navigator !== "undefined" && navigator.onLine === false) {
+              recipesSnapshotReceived = true;
+              loadRecipesFromLocalStorage();
+            }
             return;
           }
           recipesSnapshotReceived = true;
@@ -517,10 +765,6 @@ export default function App() {
           snapshot.forEach((docSnap) => {
             list.push({ id: docSnap.id, ...docSnap.data() } as Recipe);
           });
-
-          try {
-            localStorage.setItem("zest_recipes", JSON.stringify(list));
-          } catch {}
 
           setRecipes(list);
           setLoadingRecipes(false);
@@ -543,8 +787,10 @@ export default function App() {
         qMeals,
         (snapshot) => {
           if (snapshot.metadata.fromCache && snapshot.empty) {
-            mealsSnapshotReceived = true;
-            setLoadingMeals(false);
+            if (typeof navigator !== "undefined" && navigator.onLine === false) {
+              mealsSnapshotReceived = true;
+              setLoadingMeals(false);
+            }
             return;
           }
           mealsSnapshotReceived = true;
@@ -552,9 +798,6 @@ export default function App() {
           snapshot.forEach((docSnap) => {
             list.push({ id: docSnap.id, ...docSnap.data() } as MealPlanEntry);
           });
-          try {
-            localStorage.setItem("zest_meals", JSON.stringify(list));
-          } catch {}
           setMealPlan(list);
           setLoadingMeals(false);
         },
@@ -582,14 +825,12 @@ export default function App() {
               const data = docSnap.data() as any;
               list.push({
                 id: docSnap.id,
+                slug: typeof data.slug === "string" ? data.slug : undefined,
                 name: data.name || "Untitled",
                 recipeIds: Array.isArray(data.recipeIds) ? data.recipeIds : [],
                 createdAt: data.createdAt || new Date().toISOString(),
               });
             });
-            try {
-              localStorage.setItem("cookbook_collections", JSON.stringify(list));
-            } catch {}
             setCollections(list);
             setCollectionsUsingLocal(false);
           },
@@ -621,68 +862,82 @@ export default function App() {
       unsubscribeRecipes();
       unsubscribeMealPlan();
     };
-  }, []);
+  }, [loadRecipesFromLocalStorage, loadMealsFromLocalStorage]);
 
   const handleSaveRecipe = async (recipeData: Omit<Recipe, "id" | "createdAt">): Promise<string | undefined> => {
     let savedId: string | undefined = editingRecipe?.id;
+    // Keep existing slug immutable on edit so shared links never break; generate once for new/legacy recipes
+    const resolvedSlug =
+      editingRecipe && editingRecipe.id
+        ? editingRecipe.slug?.trim().toLowerCase() ||
+          generateUniqueSlug(recipeData.title, recipes, editingRecipe.id)
+        : generateUniqueSlug(recipeData.title, recipes);
+    const dataWithSlug: Omit<Recipe, "id" | "createdAt"> = {
+      ...recipeData,
+      slug: resolvedSlug,
+    };
+
     if (isUsingLocalStorage) {
       let updatedRecipes = [...recipes];
       if (editingRecipe && editingRecipe.id) {
         updatedRecipes = recipes.map((r) =>
-          r.id === editingRecipe.id ? { ...recipeData, id: editingRecipe.id, createdAt: editingRecipe.createdAt } : r
+          r.id === editingRecipe.id ? { ...dataWithSlug, id: editingRecipe.id, createdAt: editingRecipe.createdAt } : r
         );
       } else {
         const newId = `local-${Date.now()}`;
         savedId = newId;
-        const newRecipe = {
-          ...recipeData,
+        const newRecipe: Recipe = {
+          ...dataWithSlug,
           id: newId,
           createdAt: new Date().toISOString(),
         };
         updatedRecipes.unshift(newRecipe);
       }
       setRecipes(updatedRecipes);
-      localStorage.setItem("zest_recipes", JSON.stringify(updatedRecipes));
+      try {
+        localStorage.setItem("zest_recipes", JSON.stringify(updatedRecipes));
+      } catch {}
     } else {
       if (editingRecipe && editingRecipe.id) {
         const docRef = doc(db, "recipes", editingRecipe.id);
-        await updateDoc(docRef, { ...recipeData });
-        const updated = recipes.map((r) =>
-          r.id === editingRecipe.id ? { ...recipeData, id: editingRecipe.id, createdAt: editingRecipe.createdAt } : r
-        );
-        try {
-          localStorage.setItem("zest_recipes", JSON.stringify(updated));
-        } catch {}
+        await updateDoc(docRef, { ...dataWithSlug });
       } else {
         const newDoc = await addDoc(collection(db, "recipes"), {
-          ...recipeData,
+          ...dataWithSlug,
           createdAt: new Date().toISOString(),
         });
         savedId = newDoc.id;
-        const updated = [{ ...recipeData, id: newDoc.id, createdAt: new Date().toISOString() }, ...recipes];
-        try {
-          localStorage.setItem("zest_recipes", JSON.stringify(updated));
-        } catch {}
       }
     }
-    setEditingRecipe(null);
+    setDraftRecipe(null);
     return savedId;
   };
 
   const handleDeleteRecipe = async (id: string) => {
+    // Replace the active recipe/edit URL immediately so optimistic Firestore removal never
+    // flashes "Recipe not found" or leaves a dead URL in Forward history.
+    if (
+      (route.kind === "recipe" && recipeRouteMatch?.recipe.id === id) ||
+      (route.kind === "edit" && editRouteMatch?.recipe.id === id)
+    ) {
+      const target =
+        route.kind === "recipe" && route.backgroundTab === "mealPlan" ? "/planner" : "/";
+      navigate(target, { replace: true });
+    }
+
     if (isUsingLocalStorage) {
       const updated = recipes.filter((r) => r.id !== id);
       setRecipes(updated);
-      localStorage.setItem("zest_recipes", JSON.stringify(updated));
-      const updatedMeals = mealPlan.filter((m) => m.recipeId !== id);
-      setMealPlan(updatedMeals);
-      localStorage.setItem("zest_meals", JSON.stringify(updatedMeals));
-    } else {
-      await deleteDoc(doc(db, "recipes", id));
-      const updated = recipes.filter((r) => r.id !== id);
       try {
         localStorage.setItem("zest_recipes", JSON.stringify(updated));
       } catch {}
+      const updatedMeals = mealPlan.filter((m) => m.recipeId !== id);
+      setMealPlan(updatedMeals);
+      try {
+        localStorage.setItem("zest_meals", JSON.stringify(updatedMeals));
+      } catch {}
+    } else {
+      await deleteDoc(doc(db, "recipes", id));
       const linkedMeals = mealPlan.filter((m) => m.recipeId === id);
       for (const meal of linkedMeals) {
         if (meal.id) {
@@ -700,7 +955,9 @@ export default function App() {
       };
       const updated = [...mealPlan, newEntry];
       setMealPlan(updated);
-      localStorage.setItem("zest_meals", JSON.stringify(updated));
+      try {
+        localStorage.setItem("zest_meals", JSON.stringify(updated));
+      } catch {}
     } else {
       await addDoc(collection(db, "mealPlan"), entryData);
     }
@@ -710,7 +967,9 @@ export default function App() {
     if (isUsingLocalStorage) {
       const updated = mealPlan.filter((m) => m.id !== id);
       setMealPlan(updated);
-      localStorage.setItem("zest_meals", JSON.stringify(updated));
+      try {
+        localStorage.setItem("zest_meals", JSON.stringify(updated));
+      } catch {}
     } else {
       await deleteDoc(doc(db, "mealPlan", id));
     }
@@ -721,18 +980,39 @@ export default function App() {
       scrollY: currentTab === "recipes" ? window.scrollY : 0,
       recipeId: recipe.id,
     };
-    setEditingRecipe(recipe);
-    setIsDetailOpen(false);
-    setCurrentTab("addRecipe");
-  };
-
-  const handleViewRecipeFromCalendar = (recipeId: string) => {
-    const found = recipes.find((r) => r.id === recipeId);
-    if (found) {
-      setActiveRecipe(found);
-      setIsDetailOpen(true);
+    setEphemeralPreviewRecipe(null);
+    if (recipe.id) {
+      const slug = getSlugForRecipe(recipe);
+      navigate(buildEditRecipePath(slug), { replace: route.kind === "recipe" });
+    } else {
+      setDraftRecipe(recipe);
+      navigate("/add", { replace: route.kind === "recipe" });
     }
   };
+
+  const handleViewRecipeFromCalendar = useCallback(
+    (recipeId: string) => {
+      const found = recipes.find((r) => r.id === recipeId);
+      if (found) {
+        navigate(buildRecipePath(getSlugForRecipe(found)), { backgroundTab: "mealPlan" });
+      }
+    },
+    [recipes, getSlugForRecipe, navigate]
+  );
+
+  const handleViewRecipe = useCallback(
+    (recipe: Recipe) => {
+      setEphemeralPreviewRecipe(null);
+      navigate(buildRecipePath(getSlugForRecipe(recipe)), {
+        backgroundTab: currentTab === "mealPlan" ? "mealPlan" : "recipes",
+      });
+    },
+    [getSlugForRecipe, navigate, currentTab]
+  );
+
+  const handleBookmarkRecipe = useCallback((recipe: Recipe) => {
+    setBookmarkTargetRecipe(recipe);
+  }, []);
 
   const persistCollectionsLocal = (next: RecipeCollection[]) => {
     setCollections(next);
@@ -744,8 +1024,10 @@ export default function App() {
   const handleCreateCollection = async (name: string, initialRecipeId?: string) => {
     const trimmed = name.trim();
     if (!trimmed) return;
+    const slug = generateUniqueSlug(trimmed, collections);
     const payload = {
       name: trimmed,
+      slug,
       recipeIds: initialRecipeId ? [initialRecipeId] : [],
       createdAt: new Date().toISOString(),
     };
@@ -792,7 +1074,7 @@ export default function App() {
 
   const handleDeleteCollection = async (collectionId: string) => {
     if (activeCollectionId === collectionId) {
-      setActiveCollectionId(null);
+      navigate("/", { replace: true });
     }
 
     if (!collectionsUsingLocal && !collectionId.startsWith("col-")) {
@@ -807,10 +1089,14 @@ export default function App() {
     persistCollectionsLocal(collections.filter((c) => c.id !== collectionId));
   };
 
-  const activeCollection = useMemo(
-    () => collections.find((c) => c.id === activeCollectionId) || null,
-    [collections, activeCollectionId]
-  );
+  // O(1) recipe ID membership lookup for sidebar collection counts
+  const recipeIdSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of recipes) {
+      if (r.id) set.add(r.id);
+    }
+    return set;
+  }, [recipes]);
 
   const bookmarkedRecipeIds = useMemo(() => {
     const set = new Set<string>();
@@ -818,9 +1104,12 @@ export default function App() {
     return set;
   }, [collections]);
 
+  // Precomputed search index (rebuilt only when recipes change) + deferred query for 60fps typing
+  const recipeSearchIndex = useMemo(() => buildRecipeSearchIndex(recipes), [recipes]);
+  const deferredSearchQuery = useDeferredValue(filters.searchQuery);
+
   // Filtered & Sorted Recipes
   const filteredRecipes = useMemo(() => {
-    const q = filters.searchQuery.trim().toLowerCase();
     const activeIds = activeCollection ? new Set(activeCollection.recipeIds) : null;
 
     const list = recipes.filter((recipe) => {
@@ -828,16 +1117,8 @@ export default function App() {
         return false;
       }
 
-      const matchesSearch =
-        !q ||
-        recipe.title.toLowerCase().includes(q) ||
-        recipe.description?.toLowerCase().includes(q) ||
-        recipe.cuisine?.toLowerCase().includes(q) ||
-        (Array.isArray(recipe.ingredients) &&
-          recipe.ingredients.some(
-            (i) => typeof i?.name === "string" && i.name.toLowerCase().includes(q)
-          ));
-
+      const haystack = recipeSearchIndex.get(recipe) ?? "";
+      const matchesSearch = matchesSearchQuery(haystack, deferredSearchQuery);
       const matchesCuisine = filters.cuisine === "All" || recipe.cuisine === filters.cuisine;
       const matchesMealType = filters.mealType === "All" || recipe.mealType === filters.mealType;
       const matchesTime = (recipe.cookingTime || 0) <= filters.maxCookingTime;
@@ -852,7 +1133,63 @@ export default function App() {
       return [...list].sort((a, b) => a.title.localeCompare(b.title));
     }
     return list;
-  }, [recipes, filters, sortOrder, activeCollection]);
+  }, [
+    recipes,
+    recipeSearchIndex,
+    deferredSearchQuery,
+    filters.cuisine,
+    filters.mealType,
+    filters.maxCookingTime,
+    sortOrder,
+    activeCollection,
+  ]);
+
+  // Reset progressive render window only when filters, sort, or collection change
+  useEffect(() => {
+    setVisibleCount(PAGE_SIZE);
+  }, [
+    deferredSearchQuery,
+    filters.cuisine,
+    filters.mealType,
+    filters.maxCookingTime,
+    sortOrder,
+    activeCollectionId,
+  ]);
+
+  // Ensure return-from-edit scroll restoration finds recipes beyond the initial page
+  useEffect(() => {
+    if (currentTab !== "recipes") return;
+    const targetId = returnTargetRef.current?.recipeId;
+    if (!targetId) return;
+    const idx = filteredRecipes.findIndex((r) => r.id === targetId);
+    if (idx >= visibleCount) {
+      setVisibleCount(idx + 12);
+    }
+  }, [currentTab, filteredRecipes, visibleCount]);
+
+  // Auto-append more recipes as user approaches bottom of the rendered batch
+  useEffect(() => {
+    if (currentTab !== "recipes") return;
+    if (visibleCount >= filteredRecipes.length) return;
+    const sentinel = loadMoreSentinelRef.current;
+    if (!sentinel || typeof IntersectionObserver === "undefined") return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setVisibleCount((prev) => Math.min(filteredRecipes.length, prev + PAGE_SIZE));
+        }
+      },
+      { rootMargin: "400px 0px" }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [currentTab, visibleCount, filteredRecipes.length]);
+
+  const visibleRecipes = useMemo(
+    () => filteredRecipes.slice(0, visibleCount),
+    [filteredRecipes, visibleCount]
+  );
 
   // Dynamic Sidebar Cuisine Counts
   const sidebarStats = useMemo(() => {
@@ -890,10 +1227,9 @@ export default function App() {
       : "Add Recipe";
 
   const applyQuickCollection = (patch: Partial<RecipeFilters>) => {
-    setCurrentTab("recipes");
-    setActiveCollectionId(null);
     setFilters({ ...INITIAL_FILTERS, ...patch });
     setMobileMenuOpen(false);
+    navigate("/");
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
@@ -946,10 +1282,9 @@ export default function App() {
           <button
             type="button"
             onClick={() => {
-              setCurrentTab("recipes");
-              setActiveCollectionId(null);
-              setEditingRecipe(null);
+              setDraftRecipe(null);
               setMobileMenuOpen(false);
+              navigate("/");
               window.scrollTo({ top: 0, behavior: "smooth" });
             }}
             className={`w-full flex items-center justify-between gap-2.5 h-9 px-2.5 rounded-lg text-sm transition-colors cursor-pointer ${
@@ -972,8 +1307,8 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
-                  setCurrentTab("mealPlan");
                   setMobileMenuOpen(false);
+                  navigate("/planner");
                 }}
                 className={`w-full flex items-center justify-between gap-2.5 h-9 px-2.5 rounded-lg text-sm transition-colors cursor-pointer ${
                   currentTab === "mealPlan"
@@ -993,8 +1328,8 @@ export default function App() {
             <button
               type="button"
               onClick={() => {
-                setCurrentTab("builder");
                 setMobileMenuOpen(false);
+                navigate("/builder");
               }}
               className={`w-full flex items-center gap-2.5 h-9 px-2.5 rounded-lg text-sm transition-colors cursor-pointer ${
                 currentTab === "builder"
@@ -1012,9 +1347,9 @@ export default function App() {
                 if (currentTab === "recipes") {
                   returnTargetRef.current = { scrollY: window.scrollY };
                 }
-                setEditingRecipe(null);
-                setCurrentTab("addRecipe");
+                setDraftRecipe(null);
                 setMobileMenuOpen(false);
+                navigate("/add");
               }}
               className={`w-full flex items-center gap-2.5 h-9 px-2.5 rounded-lg text-sm transition-colors cursor-pointer ${
                 currentTab === "addRecipe"
@@ -1089,18 +1424,20 @@ export default function App() {
             <div className="space-y-0.5">
               {collections.map((col) => {
                 const active = currentTab === "recipes" && activeCollectionId === col.id;
-                const validCount = col.recipeIds.filter((id) =>
-                  recipes.some((r) => r.id === id)
-                ).length;
+                const validCount = col.recipeIds.reduce(
+                  (acc, id) => acc + (recipeIdSet.has(id) ? 1 : 0),
+                  0
+                );
                 return (
                   <div key={col.id} className="group flex items-center gap-1">
                     <button
                       type="button"
                       onClick={() => {
-                        setCurrentTab("recipes");
-                        setActiveCollectionId(active ? null : col.id);
                         setFilters(INITIAL_FILTERS);
                         setMobileMenuOpen(false);
+                        navigate(
+                          active ? "/" : buildCollectionPath(getCollectionSlug(col, collections))
+                        );
                         window.scrollTo({ top: 0, behavior: "smooth" });
                       }}
                       className={`flex-1 min-w-0 flex items-center justify-between gap-2 h-9 sm:h-8 px-2.5 rounded-lg text-[13px] transition-colors cursor-pointer ${
@@ -1282,9 +1619,8 @@ export default function App() {
                 setMobileMenuOpen(true);
               } else {
                 if (sidebarOpen) {
-                  setCurrentTab("recipes");
-                  setActiveCollectionId(null);
                   setFilters(INITIAL_FILTERS);
+                  navigate("/");
                 }
                 setSidebarOpen((v) => !v);
               }
@@ -1303,8 +1639,8 @@ export default function App() {
             <button
               type="button"
               onClick={() => {
-                setCurrentTab("recipes");
-                setEditingRecipe(null);
+                setDraftRecipe(null);
+                navigate("/", { replace: route.kind === "edit" });
               }}
               className="inline-flex size-9 items-center justify-center rounded-full border border-border text-foreground hover:bg-secondary transition-colors cursor-pointer -ml-1 md:ml-0 shrink-0"
               aria-label="Back to recipes"
@@ -1385,8 +1721,8 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
-                  setCurrentTab("recipes");
-                  setEditingRecipe(null);
+                  setDraftRecipe(null);
+                  navigate("/", { replace: true });
                 }}
                 className="h-9 px-3.5 sm:px-4 rounded-full border border-border text-xs sm:text-sm font-medium text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer"
               >
@@ -1412,8 +1748,8 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => {
-                    setCurrentTab("recipes");
-                    setEditingRecipe(null);
+                    setDraftRecipe(null);
+                    navigate("/", { replace: true });
                   }}
                   className="h-9 px-3.5 sm:px-4 rounded-full border border-border text-xs sm:text-sm font-medium text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer"
                 >
@@ -1450,8 +1786,8 @@ export default function App() {
                   if (currentTab === "recipes") {
                     returnTargetRef.current = { scrollY: window.scrollY };
                   }
-                  setEditingRecipe(null);
-                  setCurrentTab("addRecipe");
+                  setDraftRecipe(null);
+                  navigate("/add");
                 }}
                 aria-label="Add recipe"
                 className="inline-flex items-center justify-center gap-1.5 h-9 w-9 sm:w-auto sm:px-4 rounded-full bg-foreground text-background hover:opacity-85 text-xs sm:text-sm font-medium transition-opacity cursor-pointer"
@@ -1623,7 +1959,7 @@ export default function App() {
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => setActiveCollectionId(null)}
+                        onClick={() => navigate("/")}
                         className="h-8 px-3.5 rounded-full border border-border bg-background hover:bg-secondary text-xs font-medium text-foreground transition-colors cursor-pointer"
                       >
                         All Recipes
@@ -1670,7 +2006,7 @@ export default function App() {
                       {activeCollection && (
                         <button
                           type="button"
-                          onClick={() => setActiveCollectionId(null)}
+                          onClick={() => navigate("/")}
                           className="h-9 px-4 rounded-full bg-foreground text-background text-xs font-medium hover:opacity-85 cursor-pointer"
                         >
                           Browse All Recipes
@@ -1689,8 +2025,8 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => {
-                            setEditingRecipe(null);
-                            setCurrentTab("addRecipe");
+                            setDraftRecipe(null);
+                            navigate("/add");
                           }}
                           className="h-9 px-4 rounded-full bg-foreground text-background text-xs font-medium hover:opacity-85 cursor-pointer"
                         >
@@ -1701,41 +2037,63 @@ export default function App() {
                   </div>
                 ) : (
                   <div className="space-y-6">
-                    <motion.div
-                      key={`recipes-${viewMode}-${activeCollectionId || "all"}-${filters.cuisine}-${filters.mealType}-${filters.maxCookingTime}-${sortOrder}`}
-                      variants={recipeListContainerVariants}
-                      initial="hidden"
-                      animate="visible"
+                    <div
                       className={
                         viewMode === "grid"
                           ? "grid grid-cols-2 gap-x-5 gap-y-9 sm:grid-cols-3 lg:grid-cols-4"
                           : "grid grid-cols-1 md:grid-cols-2 gap-2.5"
                       }
                     >
-                      {filteredRecipes.map((recipe) => (
-                        <motion.div
-                          key={recipe.id}
-                          data-recipe-id={recipe.id}
-                          variants={recipeCardVariants}
-                          className="h-full"
-                        >
-                          <RecipeCard
-                            recipe={recipe}
-                            viewMode={viewMode}
-                            isBookmarked={!!recipe.id && bookmarkedRecipeIds.has(recipe.id)}
-                            onBookmark={(r) => setBookmarkTargetRecipe(r)}
-                            onView={(r) => {
-                              setActiveRecipe(r);
-                              setIsDetailOpen(true);
-                            }}
-                          />
-                        </motion.div>
-                      ))}
-                    </motion.div>
+                      {visibleRecipes.map((recipe, idx) => {
+                        const slug = getSlugForRecipe(recipe);
+                        const isBelowFold = viewMode === "grid" ? idx >= 8 : idx >= 6;
+                        const deferClass = isBelowFold
+                          ? viewMode === "grid"
+                            ? "recipe-card-deferred p-1 -m-1"
+                            : "recipe-list-deferred p-1 -m-1"
+                          : "";
+                        const imagePriority = idx < 2 ? "lcp" : idx < 4 ? "eager" : "lazy";
+                        return (
+                          <div
+                            key={recipe.id || slug}
+                            data-recipe-id={recipe.id}
+                            className={`h-full ${deferClass}`}
+                          >
+                            <RecipeCard
+                              recipe={recipe}
+                              href={buildRecipePath(slug)}
+                              viewMode={viewMode}
+                              imagePriority={imagePriority}
+                              isBookmarked={!!recipe.id && bookmarkedRecipeIds.has(recipe.id)}
+                              onBookmark={handleBookmarkRecipe}
+                              onView={handleViewRecipe}
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
 
-                    <p className="text-center text-xs text-muted-foreground pt-4 tabular-nums">
+                    {visibleCount < filteredRecipes.length && (
+                      <div ref={loadMoreSentinelRef} className="pt-2 flex justify-center">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setVisibleCount((prev) =>
+                              Math.min(filteredRecipes.length, prev + PAGE_SIZE)
+                            )
+                          }
+                          className="h-9 px-5 rounded-full border border-border bg-card hover:bg-secondary text-xs font-medium text-foreground transition-colors cursor-pointer"
+                        >
+                          Show more ({filteredRecipes.length - visibleCount} remaining)
+                        </button>
+                      </div>
+                    )}
+
+                    <p className="text-center text-xs text-muted-foreground pt-2 tabular-nums">
                       {activeCollection
-                        ? `Showing ${filteredRecipes.length} saved in ${activeCollection.name}`
+                        ? `Showing ${visibleRecipes.length} of ${filteredRecipes.length} saved in ${activeCollection.name}`
+                        : visibleRecipes.length < filteredRecipes.length
+                        ? `Showing ${visibleRecipes.length} of ${filteredRecipes.length} recipes`
                         : `Showing ${filteredRecipes.length} of ${recipes.length} recipes`}
                     </p>
                   </div>
@@ -1749,17 +2107,26 @@ export default function App() {
                 exit={{ opacity: 0, y: -6 }}
                 transition={{ duration: 0.18 }}
               >
-                <RecipeBuilderGame
-                  onRecipeGenerated={(recipe) => {
-                    if (!isAdmin) {
-                      setActiveRecipe(recipe);
-                      setIsDetailOpen(true);
-                      return;
+                <ViewErrorBoundary fallbackLabel="Recipe Builder">
+                  <Suspense
+                    fallback={
+                      <div className="py-16 flex justify-center">
+                        <div className="w-5 h-5 border-2 border-border border-t-foreground rounded-full animate-spin" />
+                      </div>
                     }
-                    setEditingRecipe(recipe);
-                    setCurrentTab("addRecipe");
-                  }}
-                />
+                  >
+                    <RecipeBuilderGame
+                      onRecipeGenerated={(recipe) => {
+                        if (!isAdmin) {
+                          setEphemeralPreviewRecipe(recipe);
+                          return;
+                        }
+                        setDraftRecipe(recipe);
+                        navigate("/add");
+                      }}
+                    />
+                  </Suspense>
+                </ViewErrorBoundary>
               </motion.div>
             ) : currentTab === "addRecipe" && isAdmin ? (
               <motion.div
@@ -1770,37 +2137,71 @@ export default function App() {
                 exit={{ opacity: 0, y: -6 }}
                 transition={{ duration: 0.18 }}
               >
-                <RecipeFormModal
-                  onClose={() => {
-                    setCurrentTab("recipes");
-                    setEditingRecipe(null);
-                  }}
-                  onSave={async (recipe) => {
-                    const wasEditing = Boolean(editingRecipe?.id);
-                    const editedId = editingRecipe?.id;
-                    const savedId = await handleSaveRecipe(recipe);
-                    if (wasEditing) {
-                      returnTargetRef.current = {
-                        scrollY: returnTargetRef.current?.scrollY ?? 0,
-                        recipeId: savedId || editedId,
-                      };
-                    } else {
-                      returnTargetRef.current = {
-                        scrollY: 0,
-                        recipeId: savedId,
-                      };
-                    }
-                    setCurrentTab("recipes");
-                  }}
-                  onBackgroundSave={async (recipe) => {
-                    await handleSaveRecipe(recipe);
-                  }}
-                  editingRecipe={editingRecipe}
-                  formId="recipe-edit-form"
-                  onSavingChange={setIsSavingRecipe}
-                />
+                {route.kind === "edit" && !editingRecipe && loadingRecipes ? (
+                  <div className="py-16 flex justify-center">
+                    <div className="w-5 h-5 border-2 border-border border-t-foreground rounded-full animate-spin" />
+                  </div>
+                ) : route.kind === "edit" && !editingRecipe && !loadingRecipes ? (
+                  <div className="py-20 text-center space-y-3 border border-dashed border-border rounded-2xl">
+                    <p className="font-serif text-2xl font-semibold text-foreground">
+                      Recipe not found
+                    </p>
+                    <p className="text-sm text-muted-foreground max-w-xs mx-auto">
+                      The recipe you tried to edit could not be found in your archive.
+                    </p>
+                    <div className="pt-2">
+                      <button
+                        type="button"
+                        onClick={() => navigate("/", { replace: true })}
+                        className="h-9 px-4 rounded-full bg-foreground text-background text-xs font-medium hover:opacity-85 cursor-pointer"
+                      >
+                        Back to All Recipes
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <ViewErrorBoundary fallbackLabel="Recipe Editor">
+                    <Suspense
+                      fallback={
+                        <div className="py-16 flex justify-center">
+                          <div className="w-5 h-5 border-2 border-border border-t-foreground rounded-full animate-spin" />
+                        </div>
+                      }
+                    >
+                      <RecipeFormModal
+                        onClose={() => {
+                          setDraftRecipe(null);
+                          navigate("/", { replace: true });
+                        }}
+                        onSave={async (recipe) => {
+                          const wasEditing = Boolean(editingRecipe?.id);
+                          const editedId = editingRecipe?.id;
+                          const savedId = await handleSaveRecipe(recipe);
+                          if (wasEditing) {
+                            returnTargetRef.current = {
+                              scrollY: returnTargetRef.current?.scrollY ?? 0,
+                              recipeId: savedId || editedId,
+                            };
+                          } else {
+                            returnTargetRef.current = {
+                              scrollY: 0,
+                              recipeId: savedId,
+                            };
+                          }
+                          navigate("/", { replace: true });
+                        }}
+                        onBackgroundSave={async (recipe) => {
+                          await handleSaveRecipe(recipe);
+                        }}
+                        editingRecipe={editingRecipe}
+                        formId="recipe-edit-form"
+                        onSavingChange={setIsSavingRecipe}
+                      />
+                    </Suspense>
+                  </ViewErrorBoundary>
+                )}
               </motion.div>
-            ) : isAdmin ? (
+            ) : currentTab === "mealPlan" && isAdmin ? (
               <motion.div
                 key="tab-mealPlan"
                 initial={{ opacity: 0, y: 6 }}
@@ -1813,16 +2214,61 @@ export default function App() {
                     <div className="w-5 h-5 border-2 border-border border-t-foreground rounded-full animate-spin" />
                   </div>
                 ) : (
-                  <MealPlanner
-                    mealPlan={mealPlan}
-                    recipes={recipes}
-                    onRemoveMeal={handleRemoveMeal}
-                    onViewRecipe={handleViewRecipeFromCalendar}
-                    onAddMeal={handleAddToCalendar}
-                  />
+                  <ViewErrorBoundary fallbackLabel="Meal Planner">
+                    <Suspense
+                      fallback={
+                        <div className="py-16 flex justify-center">
+                          <div className="w-5 h-5 border-2 border-border border-t-foreground rounded-full animate-spin" />
+                        </div>
+                      }
+                    >
+                      <MealPlanner
+                        mealPlan={mealPlan}
+                        recipes={recipes}
+                        onRemoveMeal={handleRemoveMeal}
+                        onViewRecipe={handleViewRecipeFromCalendar}
+                        onAddMeal={handleAddToCalendar}
+                      />
+                    </Suspense>
+                  </ViewErrorBoundary>
                 )}
               </motion.div>
-            ) : null}
+            ) : (
+              <motion.div
+                key="tab-admin-gate"
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.18 }}
+                className="py-20 text-center space-y-3 border border-dashed border-border rounded-2xl"
+              >
+                <div className="mx-auto w-11 h-11 rounded-full bg-secondary flex items-center justify-center text-foreground">
+                  <Lock className="w-5 h-5" />
+                </div>
+                <p className="font-serif text-2xl font-semibold text-foreground">
+                  Chef sign-in required
+                </p>
+                <p className="text-sm text-muted-foreground max-w-xs mx-auto">
+                  Enter the kitchen passcode to open {pageTitle}.
+                </p>
+                <div className="pt-2 flex items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleLogin}
+                    className="h-9 px-5 rounded-full bg-foreground text-background text-xs font-medium hover:opacity-85 cursor-pointer"
+                  >
+                    Unlock Kitchen
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigate("/", { replace: true })}
+                    className="h-9 px-4 rounded-full border border-border text-xs font-medium text-foreground hover:bg-secondary cursor-pointer"
+                  >
+                    Browse Recipes
+                  </button>
+                </div>
+              </motion.div>
+            )}
           </AnimatePresence>
         </main>
       </div>
@@ -1834,24 +2280,124 @@ export default function App() {
         isAdmin={isAdmin}
         isBookmarked={!!activeRecipe?.id && bookmarkedRecipeIds.has(activeRecipe.id)}
         isSuspended={Boolean(bookmarkTargetRecipe)}
-        onBookmark={(r) => setBookmarkTargetRecipe(r)}
+        isCookingModeOpen={isCookingModeOpen}
+        onCookingModeChange={(open) => {
+          if (!activeRecipe) return;
+          const slug = getSlugForRecipe(activeRecipe);
+          const bgTab = route.kind === "recipe" ? route.backgroundTab : "recipes";
+          if (open) {
+            navigate(buildRecipePath(slug, true), { backgroundTab: bgTab });
+          } else {
+            goBackOr(buildRecipePath(slug, false));
+          }
+        }}
+        shareUrl={
+          activeRecipe && activeRecipe.id && typeof window !== "undefined"
+            ? `${window.location.origin}${buildRecipePath(getSlugForRecipe(activeRecipe))}`
+            : undefined
+        }
+        onBookmark={handleBookmarkRecipe}
         onClose={() => {
-          setIsDetailOpen(false);
-          setActiveRecipe(null);
+          if (ephemeralPreviewRecipe) {
+            setEphemeralPreviewRecipe(null);
+            return;
+          }
+          const fallback =
+            route.kind === "recipe" && route.backgroundTab === "mealPlan" ? "/planner" : "/";
+          goBackOr(fallback);
         }}
         onEdit={handleEditTrigger}
         onDelete={handleDeleteRecipe}
         onAddToCalendar={handleAddToCalendar}
       />
 
-      {/* Save to Collection Modal */}
-      <CollectionPickerModal
-        recipe={bookmarkTargetRecipe}
-        collections={collections}
-        onClose={() => setBookmarkTargetRecipe(null)}
-        onToggleRecipeInCollection={handleToggleRecipeInCollection}
-        onCreateCollection={handleCreateCollection}
-      />
+      {/* Cold Deep-Link Loading Skeleton Overlay */}
+      {isRecipeDeepLinkLoading && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed inset-0 z-50 bg-background flex flex-col pt-safe"
+        >
+          <header className="h-16 shrink-0 border-b border-border/80 px-4 md:px-6 flex items-center justify-between">
+            <div className="h-4 w-40 rounded-md bg-muted animate-pulse" />
+            <button
+              type="button"
+              onClick={() => navigate("/", { replace: true })}
+              className="inline-flex items-center justify-center w-9 h-9 rounded-full border border-border text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer"
+              aria-label="Back to recipes"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </header>
+          <div className="flex-1 max-w-4xl w-full mx-auto px-4 md:px-8 py-8 space-y-6">
+            <div className="h-9 w-2/3 rounded-lg bg-muted animate-pulse" />
+            <div className="aspect-[16/9] max-h-80 w-full rounded-2xl bg-muted animate-pulse" />
+            <div className="space-y-3">
+              <div className="h-4 w-full rounded bg-muted animate-pulse" />
+              <div className="h-4 w-5/6 rounded bg-muted animate-pulse" />
+              <div className="h-4 w-2/3 rounded bg-muted animate-pulse" />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Clean Recipe Not Found Overlay */}
+      {isRecipeNotFound && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Recipe not found"
+          className="fixed inset-0 z-50 bg-background flex flex-col pt-safe"
+        >
+          <header className="h-16 shrink-0 border-b border-border/80 px-4 md:px-6 flex items-center justify-between">
+            <button
+              type="button"
+              onClick={() => navigate("/", { replace: true })}
+              className="inline-flex items-center gap-2 text-sm font-medium text-muted-foreground hover:text-foreground cursor-pointer"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>All Recipes</span>
+            </button>
+          </header>
+          <div className="flex-1 flex items-center justify-center p-6">
+            <div className="max-w-sm w-full text-center space-y-3">
+              <p className="font-serif text-3xl font-semibold text-foreground">
+                Recipe not found
+              </p>
+              <p className="text-sm text-muted-foreground">
+                This recipe link may have been removed or mistyped.
+              </p>
+              <div className="pt-3">
+                <button
+                  type="button"
+                  onClick={() => navigate("/", { replace: true })}
+                  className="h-10 px-5 rounded-full bg-foreground text-background text-sm font-medium hover:opacity-85 transition-opacity cursor-pointer"
+                >
+                  Browse All Recipes
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Save to Collection Modal (lazy-loaded on demand) */}
+      {bookmarkTargetRecipe && (
+        <ViewErrorBoundary
+          fallbackLabel="Collections"
+          onReset={() => setBookmarkTargetRecipe(null)}
+        >
+          <Suspense fallback={null}>
+            <CollectionPickerModal
+              recipe={bookmarkTargetRecipe}
+              collections={collections}
+              onClose={() => setBookmarkTargetRecipe(null)}
+              onToggleRecipeInCollection={handleToggleRecipeInCollection}
+              onCreateCollection={handleCreateCollection}
+            />
+          </Suspense>
+        </ViewErrorBoundary>
+      )}
 
       {/* Mobile Bottom Navigation Bar (Admin) */}
       {isAdmin && (
@@ -1860,11 +2406,11 @@ export default function App() {
           className="md:hidden fixed bottom-0 left-0 right-0 bg-background/90 backdrop-blur-md border-t border-border px-2 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))] flex items-center justify-around z-40"
         >
           {[
-            { id: "recipes", label: "Recipes", Icon: BookOpen },
-            { id: "mealPlan", label: "Planner", Icon: Calendar },
-            { id: "builder", label: "Builder", Icon: Wand2 },
-            { id: "addRecipe", label: "Add", Icon: Plus },
-          ].map(({ id, label, Icon }) => {
+            { id: "recipes", label: "Recipes", path: "/", Icon: BookOpen },
+            { id: "mealPlan", label: "Planner", path: "/planner", Icon: Calendar },
+            { id: "builder", label: "Builder", path: "/builder", Icon: Wand2 },
+            { id: "addRecipe", label: "Add", path: "/add", Icon: Plus },
+          ].map(({ id, label, path, Icon }) => {
             const active = currentTab === id;
             return (
               <button
@@ -1872,8 +2418,8 @@ export default function App() {
                 type="button"
                 aria-current={active ? "page" : undefined}
                 onClick={() => {
-                  if (id === "addRecipe" || id === "recipes") setEditingRecipe(null);
-                  setCurrentTab(id as any);
+                  if (id === "addRecipe" || id === "recipes") setDraftRecipe(null);
+                  navigate(path);
                 }}
                 className={`flex flex-col items-center gap-1 py-1 px-3 rounded-xl transition-colors cursor-pointer ${
                   active ? "text-foreground" : "text-muted-foreground"
@@ -1998,6 +2544,21 @@ export default function App() {
                       <span>Sync Local Storage to Cloud</span>
                     </span>
                     <span className="text-muted-foreground">Recover</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleBackfillSlugs}
+                    disabled={isBackfillingSlugs}
+                    className="w-full flex items-center justify-between p-3 rounded-xl border border-border bg-background hover:bg-secondary/60 transition-colors text-xs font-medium text-foreground cursor-pointer disabled:opacity-50"
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Link2 className={`w-4 h-4 text-muted-foreground ${isBackfillingSlugs ? "animate-pulse" : ""}`} />
+                      <span>Backfill Permanent URL Slugs</span>
+                    </span>
+                    <span className="text-muted-foreground">
+                      {isBackfillingSlugs ? "Saving..." : "Run"}
+                    </span>
                   </button>
                 </div>
 

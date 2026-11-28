@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from "react";
+import React, { useState, useEffect, useRef, useMemo, Suspense } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import {
   X,
@@ -15,13 +15,16 @@ import {
   ExternalLink,
   Utensils,
   Bookmark,
+  Share2,
 } from "lucide-react";
 import { Recipe, MealPlanEntry } from "../types";
 import InstructionStep from "./InstructionStep";
 import RecipeIcon from "./RecipeIcon";
-import CookingMode from "./CookingMode";
 import StepScheduleBar from "./StepScheduleBar";
 import IngredientGroupCards from "./IngredientGroupCards";
+import { lazyWithRetry, ViewErrorBoundary } from "../lib/lazyWithRetry";
+
+const CookingMode = lazyWithRetry(() => import("./CookingMode"), "cooking-mode");
 import { formatTime, getMealTypeColor } from "../lib/utils";
 import { parseInstructionChapters, parseIngredientGroups } from "../lib/recipeComponents";
 import { parseDisplayNotes } from "../lib/recipeNotes";
@@ -41,6 +44,9 @@ interface RecipeModalProps {
   isAdmin?: boolean;
   isBookmarked?: boolean;
   isSuspended?: boolean;
+  isCookingModeOpen?: boolean;
+  onCookingModeChange?: (open: boolean) => void;
+  shareUrl?: string;
   onBookmark?: (recipe: Recipe) => void;
   onClose: () => void;
   onEdit: (recipe: Recipe) => void;
@@ -69,6 +75,9 @@ export default function RecipeModal({
   isAdmin,
   isBookmarked = false,
   isSuspended = false,
+  isCookingModeOpen: controlledCookingModeOpen,
+  onCookingModeChange,
+  shareUrl,
   onBookmark,
   onClose,
   onEdit,
@@ -87,7 +96,18 @@ export default function RecipeModal({
   const [completedIngredients, setCompletedIngredients] = useState<Set<number>>(new Set());
   const [collapsedChapters, setCollapsedChapters] = useState<Set<string>>(new Set());
   const [collapsedIngredientGroups, setCollapsedIngredientGroups] = useState<Set<string>>(new Set());
-  const [isCookingModeOpen, setIsCookingModeOpen] = useState(false);
+  const [internalCookingModeOpen, setInternalCookingModeOpen] = useState(false);
+  const isCookingModeOpen =
+    controlledCookingModeOpen !== undefined ? controlledCookingModeOpen : internalCookingModeOpen;
+  const setIsCookingModeOpen = (open: boolean) => {
+    if (onCookingModeChange) {
+      onCookingModeChange(open);
+    } else {
+      setInternalCookingModeOpen(open);
+    }
+  };
+  const [linkCopied, setLinkCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
   const [isIngredientsCollapsed, setIsIngredientsCollapsed] = useState(false);
   const [ingScrollFade, setIngScrollFade] = useState({ top: false, bottom: false });
   const [isScheduleExpanded, setIsScheduleExpanded] = useState(false);
@@ -248,8 +268,10 @@ export default function RecipeModal({
     });
   };
 
+  const activeRecipeKey = recipe?.id ?? recipe?.title ?? null;
+
   useEffect(() => {
-    if (recipe) {
+    if (recipe && isOpen) {
       setServings(recipe.servings || 4);
       const todayStr = new Date().toISOString().split("T")[0];
       setPlannerDate(todayStr);
@@ -260,10 +282,11 @@ export default function RecipeModal({
       setCompletedIngredients(new Set());
       setCollapsedChapters(new Set());
       setCollapsedIngredientGroups(new Set());
-      setIsCookingModeOpen(false);
+      setInternalCookingModeOpen(false);
       setIsIngredientsCollapsed(false);
       setIsScheduleExpanded(false);
       setScheduleNow(new Date());
+      setLinkCopied(false);
 
       let restoredTime = "";
       let restoredDay = 0;
@@ -296,7 +319,59 @@ export default function RecipeModal({
         ingredientsScrollRef.current.scrollTop = 0;
       }
     }
-  }, [recipe, isOpen]);
+    // Depend on activeRecipeKey + isOpen (not `recipe` object identity) so live Firestore
+    // snapshots never wipe in-progress servings or checked cooking steps mid-cook.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeRecipeKey, isOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleShareRecipe = async () => {
+    if (!recipe) return;
+    const targetUrl =
+      shareUrl || (typeof window !== "undefined" ? window.location.href : "");
+    if (!targetUrl) return;
+
+    const isTouchDevice =
+      typeof navigator !== "undefined" &&
+      typeof navigator.share === "function" &&
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(pointer: coarse)").matches;
+
+    if (isTouchDevice) {
+      try {
+        await navigator.share({
+          title: recipe.title,
+          text: recipe.description || recipe.title,
+          url: targetUrl,
+        });
+        return;
+      } catch (err: any) {
+        if (err?.name === "AbortError") return;
+      }
+    }
+
+    try {
+      await navigator.clipboard.writeText(targetUrl);
+      setLinkCopied(true);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setLinkCopied(false);
+        copyTimerRef.current = null;
+      }, 2000);
+    } catch {
+      // Fallback for restricted clipboard contexts
+      window.prompt("Copy recipe link:", targetUrl);
+    }
+  };
 
   // Refresh "now" every 30s while a step schedule is active
   useEffect(() => {
@@ -440,7 +515,6 @@ export default function RecipeModal({
     setIsDeleting(true);
     try {
       await onDelete(recipe.id);
-      onClose();
     } catch (err) {
       console.error("Error deleting recipe:", err);
     } finally {
@@ -492,6 +566,29 @@ export default function RecipeModal({
             )}
 
             <div className="flex shrink-0 items-center gap-1.5 sm:gap-2 ml-auto">
+              {shareUrl && (
+                <button
+                  type="button"
+                  onClick={handleShareRecipe}
+                  className={`${
+                    showDeleteConfirm ? "hidden sm:inline-flex" : "inline-flex"
+                  } items-center justify-center gap-1.5 h-9 w-9 sm:w-auto sm:px-3.5 rounded-full border text-xs sm:text-sm font-medium transition-colors cursor-pointer ${
+                    linkCopied
+                      ? "border-foreground bg-secondary text-foreground"
+                      : "border-border bg-background text-foreground hover:bg-secondary"
+                  }`}
+                  title={linkCopied ? "Link copied" : "Share or copy recipe link"}
+                  aria-label={linkCopied ? "Recipe link copied" : "Share recipe link"}
+                >
+                  {linkCopied ? (
+                    <Check className="w-3.5 h-3.5 text-primary-dark" />
+                  ) : (
+                    <Share2 className="w-3.5 h-3.5" />
+                  )}
+                  <span className="hidden sm:inline">{linkCopied ? "Copied" : "Share"}</span>
+                </button>
+              )}
+
               {onBookmark && (
                 <button
                   type="button"
@@ -1240,28 +1337,43 @@ export default function RecipeModal({
             </motion.div>
           </div>
 
-          {/* Step-by-Step Full-Screen "Let's Cook" Mode */}
-          <CookingMode
-            recipe={recipe}
-            servings={servings}
-            isOpen={isCookingModeOpen}
-            completedSteps={completedSteps}
-            completedIngredients={completedIngredients}
-            schedule={computedSchedule}
-            onToggleStepComplete={(stepIdx) => {
-              const next = new Set(completedSteps);
-              if (next.has(stepIdx)) next.delete(stepIdx);
-              else next.add(stepIdx);
-              setCompletedSteps(next);
-            }}
-            onToggleIngredientComplete={(ingIdx) => {
-              const next = new Set(completedIngredients);
-              if (next.has(ingIdx)) next.delete(ingIdx);
-              else next.add(ingIdx);
-              setCompletedIngredients(next);
-            }}
-            onClose={() => setIsCookingModeOpen(false)}
-          />
+          {/* Step-by-Step Full-Screen "Let's Cook" Mode (lazy-loaded on demand) */}
+          {isCookingModeOpen && (
+            <ViewErrorBoundary
+              fallbackLabel="Cooking Mode"
+              onReset={() => setIsCookingModeOpen(false)}
+            >
+              <Suspense
+                fallback={
+                  <div className="fixed inset-0 z-[60] bg-background/95 backdrop-blur-sm flex items-center justify-center">
+                    <div className="w-6 h-6 border-2 border-border border-t-foreground rounded-full animate-spin" />
+                  </div>
+                }
+              >
+                <CookingMode
+                  recipe={recipe}
+                  servings={servings}
+                  isOpen={isCookingModeOpen}
+                  completedSteps={completedSteps}
+                  completedIngredients={completedIngredients}
+                  schedule={computedSchedule}
+                  onToggleStepComplete={(stepIdx) => {
+                    const next = new Set(completedSteps);
+                    if (next.has(stepIdx)) next.delete(stepIdx);
+                    else next.add(stepIdx);
+                    setCompletedSteps(next);
+                  }}
+                  onToggleIngredientComplete={(ingIdx) => {
+                    const next = new Set(completedIngredients);
+                    if (next.has(ingIdx)) next.delete(ingIdx);
+                    else next.add(ingIdx);
+                    setCompletedIngredients(next);
+                  }}
+                  onClose={() => setIsCookingModeOpen(false)}
+                />
+              </Suspense>
+            </ViewErrorBoundary>
+          )}
         </motion.div>
       )}
     </AnimatePresence>
