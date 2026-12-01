@@ -295,7 +295,7 @@ export default function TopRatedSearch({ onSelectRecipe, onQuickSave }: TopRated
   };
 
   return (
-    <div className="w-full max-w-3xl space-y-5">
+    <div className="w-full max-w-3xl mx-auto space-y-5">
       {/* Search Bar */}
       <form
         onSubmit={(e) => {

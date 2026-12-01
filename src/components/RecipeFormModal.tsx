@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, Suspense } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import {
   Loader2,
@@ -9,6 +9,7 @@ import {
   Search,
   PenTool,
   Link2,
+  Wand2,
   Check,
   Upload,
   Sparkles,
@@ -22,6 +23,11 @@ import RecipeIcon from "./RecipeIcon";
 import { formatTime, getMealTypeButtonColor } from "../lib/utils";
 import { compressImageFile, searchStandInPhotosDetailed, StandInPhoto } from "../lib/imageSearch";
 import { stripWebsiteSourceNotes } from "../lib/recipeNotes";
+import { lazyWithRetry, ViewErrorBoundary } from "../lib/lazyWithRetry";
+
+const RecipeBuilderGame = lazyWithRetry(() => import("./RecipeBuilderGame"), "recipe-builder");
+
+export type AddRecipeTab = "search" | "scraper" | "manual" | "builder";
 
 interface RecipeFormModalProps {
   onClose: () => void;
@@ -30,6 +36,7 @@ interface RecipeFormModalProps {
   editingRecipe?: Recipe | null;
   formId?: string;
   onSavingChange?: (isSaving: boolean) => void;
+  initialTab?: AddRecipeTab;
 }
 
 const CUISINES = [
@@ -134,8 +141,9 @@ export default function RecipeFormModal({
   editingRecipe,
   formId,
   onSavingChange,
+  initialTab = "search",
 }: RecipeFormModalProps) {
-  const [activeTab, setActiveTab] = useState<"search" | "scraper" | "manual">("search");
+  const [activeTab, setActiveTab] = useState<AddRecipeTab>(initialTab);
   const [url, setUrl] = useState("");
   const [sourceUrl, setSourceUrl] = useState("");
   const [isScraping, setIsScraping] = useState(false);
@@ -323,11 +331,17 @@ export default function RecipeFormModal({
       setStandInPhotos([]);
       setStandInDiagnostic(null);
       setImageError(null);
-      setActiveTab("search");
+      setActiveTab(initialTab);
     }
     setScrapeError(null);
     setFormError(null);
-  }, [editingRecipe]);
+  }, [editingRecipe, initialTab]);
+
+  useEffect(() => {
+    if (!editingRecipe) {
+      setActiveTab(initialTab);
+    }
+  }, [editingRecipe, initialTab]);
 
   const handleImageFileSelect = async (file: File | undefined | null) => {
     if (!file) return;
@@ -347,36 +361,53 @@ export default function RecipeFormModal({
     }
   };
 
-  const handleSelectTopRecipe = (topRecipe: TopRatedRecipe) => {
+  const populateFormFromRecipe = (incoming: Partial<Recipe>, extraNotes?: string) => {
     cancelInFlightScrape();
-    setTitle(topRecipe.title || "");
-    setDescription(topRecipe.description || "");
-    setCuisine(
-      VALID_RECIPE_CUISINES.includes(topRecipe.cuisine) ? topRecipe.cuisine : "Other"
-    );
-    setMealType(normalizeMealType(topRecipe.mealType));
-    setCookingTime(topRecipe.cookingTime || 30);
-    setServings(Math.max(1, Math.round(topRecipe.servings || 4)));
-    setIngredients(toFormIngredients(topRecipe.ingredients));
+    const resolvedTitle = incoming.title || "";
+    const resolvedCuisine =
+      incoming.cuisine && VALID_RECIPE_CUISINES.includes(incoming.cuisine)
+        ? incoming.cuisine
+        : "Other";
+    setTitle(resolvedTitle);
+    setDescription(incoming.description || "");
+    setCuisine(resolvedCuisine);
+    setMealType(normalizeMealType(incoming.mealType));
+    setCookingTime(incoming.cookingTime || 30);
+    setServings(Math.max(1, Math.round(incoming.servings || 4)));
+    setIngredients(toFormIngredients(incoming.ingredients));
     setInstructions(
-      topRecipe.instructions && topRecipe.instructions.length > 0
-        ? topRecipe.instructions
+      incoming.instructions && incoming.instructions.length > 0
+        ? incoming.instructions
         : [""]
     );
+    setNotes(extraNotes ?? stripWebsiteSourceNotes(incoming.notes, incoming.sourceUrl));
+    setImageUrl(sanitizeImageOrDataUrl(incoming.imageUrl));
+    setSourceUrl(sanitizeHttpUrl(incoming.sourceUrl));
+    setNutrition(incoming.nutrition);
+    setStandInQuery(resolvedTitle);
+    setStandInPhotos([]);
+    setStandInDiagnostic(null);
+    setImageError(null);
+    setFormError(null);
+    if (!incoming.imageUrl && resolvedTitle) {
+      loadStandInPhotos(resolvedTitle, resolvedCuisine);
+    }
+    pendingFocusTitleRef.current = true;
+    setActiveTab("manual");
+  };
 
+  const handleSelectTopRecipe = (topRecipe: TopRatedRecipe) => {
     let combinedNotes = stripWebsiteSourceNotes(topRecipe.notes, topRecipe.sourceUrl);
     if (topRecipe.keyTechnique) {
       combinedNotes = combinedNotes
         ? `${combinedNotes}\n\nChef's Secret Technique: ${topRecipe.keyTechnique}`
         : `Chef's Secret Technique: ${topRecipe.keyTechnique}`;
     }
-    setNotes(combinedNotes);
-    setImageUrl(topRecipe.imageUrl || "");
-    const safeTopSource = sanitizeHttpUrl(topRecipe.sourceUrl);
-    setSourceUrl(safeTopSource);
-    setNutrition(topRecipe.nutrition);
-    setStandInQuery(topRecipe.title || "");
-    setActiveTab("manual");
+    populateFormFromRecipe(topRecipe, combinedNotes);
+  };
+
+  const handleGeneratedRecipe = (generated: Recipe) => {
+    populateFormFromRecipe(generated);
   };
 
   const handleQuickSaveTopRecipe = async (topRecipe: TopRatedRecipe) => {
@@ -664,7 +695,7 @@ export default function RecipeFormModal({
     <div className="w-full max-w-4xl mx-auto space-y-6 pb-12">
       {/* Mode Switcher */}
       {!editingRecipe && (
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border pb-5">
+        <div className="flex flex-wrap items-center justify-center gap-4 border-b border-border pb-5">
           <div
             role="tablist"
             aria-label="Add recipe method"
@@ -674,6 +705,7 @@ export default function RecipeFormModal({
               { id: "search", label: "Discover", mobileLabel: "Discover", Icon: Search },
               { id: "scraper", label: "Import URL", mobileLabel: "URL", Icon: Link2 },
               { id: "manual", label: "Write Manually", mobileLabel: "Manual", Icon: PenTool },
+              { id: "builder", label: "Recipe Builder", mobileLabel: "Builder", Icon: Wand2 },
             ].map(({ id, label, mobileLabel, Icon }) => {
               const active = activeTab === id;
               return (
@@ -687,7 +719,7 @@ export default function RecipeFormModal({
                   onClick={() => {
                     if (id === activeTab) return;
                     cancelInFlightScrape();
-                    setActiveTab(id as any);
+                    setActiveTab(id as AddRecipeTab);
                   }}
                   className={`flex-1 sm:flex-initial min-h-11 sm:min-h-0 sm:h-9 px-2 sm:px-4 rounded-full text-xs font-medium whitespace-nowrap flex items-center justify-center gap-1 sm:gap-1.5 transition-all cursor-pointer ${
                     active
@@ -802,6 +834,29 @@ export default function RecipeFormModal({
               </div>
             )}
           </motion.div>
+        ) : activeTab === "builder" && !editingRecipe ? (
+          <motion.div
+            id="panel-builder"
+            role="tabpanel"
+            aria-labelledby="tab-builder"
+            key="tab-builder-content"
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.16 }}
+          >
+            <ViewErrorBoundary fallbackLabel="Recipe Builder">
+              <Suspense
+                fallback={
+                  <div className="py-16 flex justify-center">
+                    <div className="w-5 h-5 border-2 border-border border-t-foreground rounded-full animate-spin" />
+                  </div>
+                }
+              >
+                <RecipeBuilderGame onRecipeGenerated={handleGeneratedRecipe} />
+              </Suspense>
+            </ViewErrorBoundary>
+          </motion.div>
         ) : (
           <motion.form
             id={formId}
@@ -813,7 +868,7 @@ export default function RecipeFormModal({
             exit={{ opacity: 0, y: -6 }}
             transition={{ duration: 0.16 }}
             onSubmit={handleSubmit}
-            className="space-y-8 max-w-3xl"
+            className="space-y-8 w-full max-w-3xl mx-auto"
           >
             {editingRecipe && formError && (
               <div

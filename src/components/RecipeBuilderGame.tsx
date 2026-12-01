@@ -149,7 +149,7 @@ export default function RecipeBuilderGame({ onRecipeGenerated }: RecipeBuilderGa
   }
 
   return (
-    <div className="max-w-2xl mx-auto py-8 sm:py-14 flex flex-col min-h-[65vh]">
+    <div className="max-w-2xl mx-auto py-4 sm:py-8 flex flex-col min-h-[55vh]">
       {/* Clean Progress Header */}
       <div className="mb-12 space-y-3">
         <div className="flex justify-between items-center text-xs">

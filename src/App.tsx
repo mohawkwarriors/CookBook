@@ -45,7 +45,6 @@ import {
   SlidersHorizontal,
   Calendar,
   X,
-  Wand2,
   Moon,
   Sun,
   Download,
@@ -67,7 +66,6 @@ import {
 
 const MealPlanner = lazyWithRetry(() => import("./components/MealPlanner"), "meal-planner");
 const RecipeFormModal = lazyWithRetry(() => import("./components/RecipeFormModal"), "recipe-form");
-const RecipeBuilderGame = lazyWithRetry(() => import("./components/RecipeBuilderGame"), "recipe-builder");
 const CollectionPickerModal = lazyWithRetry(
   () => import("./components/CollectionPickerModal"),
   "collection-picker"
@@ -253,12 +251,10 @@ export default function App() {
   const [passcode, setPasscode] = useState("");
 
   // Derived navigation state from URL route
-  const currentTab: "recipes" | "mealPlan" | "builder" | "addRecipe" =
+  const currentTab: "recipes" | "mealPlan" | "addRecipe" =
     route.kind === "planner"
       ? "mealPlan"
-      : route.kind === "builder"
-      ? "builder"
-      : route.kind === "add" || route.kind === "edit"
+      : route.kind === "add" || route.kind === "edit" || route.kind === "builder"
       ? "addRecipe"
       : route.kind === "recipe"
       ? route.backgroundTab
@@ -1322,8 +1318,6 @@ export default function App() {
         : "Recipes"
       : currentTab === "mealPlan"
       ? "Meal Planner"
-      : currentTab === "builder"
-      ? "Recipe Builder"
       : editingRecipe
       ? "Edit Recipe"
       : "Add Recipe";
@@ -1428,41 +1422,25 @@ export default function App() {
                 )}
               </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                setMobileMenuOpen(false);
-                navigate("/builder");
-              }}
-              className={`w-full flex items-center gap-2.5 h-9 px-2.5 rounded-lg text-sm transition-colors cursor-pointer ${
-                currentTab === "builder"
-                  ? "bg-sidebar-accent text-sidebar-accent-foreground font-medium"
-                  : "text-muted-foreground hover:bg-sidebar-accent/70 hover:text-foreground"
-              }`}
-            >
-              <Wand2 className="w-4 h-4 shrink-0" />
-              <span>Recipe Builder</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                if (currentTab === "recipes") {
-                  returnTargetRef.current = { scrollY: window.scrollY };
-                }
-                setDraftRecipe(null);
-                setMobileMenuOpen(false);
-                navigate("/add");
-              }}
-              className={`w-full flex items-center gap-2.5 h-9 px-2.5 rounded-lg text-sm transition-colors cursor-pointer ${
-                currentTab === "addRecipe"
-                  ? "bg-sidebar-accent text-sidebar-accent-foreground font-medium"
-                  : "text-muted-foreground hover:bg-sidebar-accent/70 hover:text-foreground"
-              }`}
-            >
-              <Plus className="w-4 h-4 shrink-0" />
-              <span>Add Recipe</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (currentTab === "recipes") {
+                    returnTargetRef.current = { scrollY: window.scrollY };
+                  }
+                  setDraftRecipe(null);
+                  setMobileMenuOpen(false);
+                  navigate("/add");
+                }}
+                className={`w-full flex items-center gap-2.5 h-9 px-2.5 rounded-lg text-sm transition-colors cursor-pointer ${
+                  currentTab === "addRecipe"
+                    ? "bg-sidebar-accent text-sidebar-accent-foreground font-medium"
+                    : "text-muted-foreground hover:bg-sidebar-accent/70 hover:text-foreground"
+                }`}
+              >
+                <Plus className="w-4 h-4 shrink-0" />
+                <span>Add Recipe</span>
+              </button>
             </>
           )}
         </nav>
@@ -2214,35 +2192,6 @@ export default function App() {
                   </div>
                 )}
               </motion.div>
-            ) : currentTab === "builder" && isAdmin ? (
-              <motion.div
-                key="tab-builder"
-                initial={{ opacity: 0, y: 6 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -6 }}
-                transition={{ duration: 0.18 }}
-              >
-                <ViewErrorBoundary fallbackLabel="Recipe Builder">
-                  <Suspense
-                    fallback={
-                      <div className="py-16 flex justify-center">
-                        <div className="w-5 h-5 border-2 border-border border-t-foreground rounded-full animate-spin" />
-                      </div>
-                    }
-                  >
-                    <RecipeBuilderGame
-                      onRecipeGenerated={(recipe) => {
-                        if (!isAdmin) {
-                          setEphemeralPreviewRecipe(recipe);
-                          return;
-                        }
-                        setDraftRecipe(recipe);
-                        navigate("/add");
-                      }}
-                    />
-                  </Suspense>
-                </ViewErrorBoundary>
-              </motion.div>
             ) : currentTab === "addRecipe" && isAdmin ? (
               <motion.div
                 key="tab-addRecipe"
@@ -2312,6 +2261,7 @@ export default function App() {
                         editingRecipe={editingRecipe}
                         formId="recipe-edit-form"
                         onSavingChange={setIsSavingRecipe}
+                        initialTab={route.kind === "builder" ? "builder" : "search"}
                       />
                     </Suspense>
                   </ViewErrorBoundary>
@@ -2527,7 +2477,6 @@ export default function App() {
           {[
             { id: "recipes", label: "Recipes", path: "/", Icon: BookOpen },
             { id: "mealPlan", label: "Planner", path: "/planner", Icon: Calendar },
-            { id: "builder", label: "Builder", path: "/builder", Icon: Wand2 },
             { id: "addRecipe", label: "Add", path: "/add", Icon: Plus },
           ].map(({ id, label, path, Icon }) => {
             const active = currentTab === id;
