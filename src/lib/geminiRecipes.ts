@@ -610,6 +610,152 @@ Instructions:
   }
 }
 
+function normalizeSpecificHttpUrl(raw?: string): string {
+  const trimmed = typeof raw === "string" ? raw.trim() : "";
+  if (!trimmed) return "";
+  const withScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)
+    ? trimmed
+    : trimmed.includes(".") && !trimmed.includes(" ")
+    ? `https://${trimmed}`
+    : "";
+  if (!withScheme) return "";
+  try {
+    const parsed = new URL(withScheme);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
+    if (!parsed.pathname || parsed.pathname === "/") return "";
+    return parsed.toString();
+  } catch {
+    return "";
+  }
+}
+
+function getPreferredDomainsForSource(source?: string): string[] {
+  const lower = (source || "").toLowerCase();
+  if (lower.includes("nyt") || lower.includes("new york times")) {
+    return ["cooking.nytimes.com", "nytimes.com"];
+  }
+  if (lower.includes("test kitchen") || lower.includes("atk")) {
+    return ["americastestkitchen.com"];
+  }
+  if (lower.includes("cook's illustrated") || lower.includes("cooks illustrated")) {
+    return ["cooksillustrated.com"];
+  }
+  if (lower.includes("bon app")) {
+    return ["bonappetit.com"];
+  }
+  if (lower.includes("serious eats") || lower.includes("kenji")) {
+    return ["seriouseats.com", "nytimes.com", "youtube.com"];
+  }
+  if (lower.includes("guga") || lower.includes("sous vide everything")) {
+    return ["youtube.com", "gugafoods.com", "sousvideeverything.com"];
+  }
+  if (lower.includes("weissman")) {
+    return ["joshuaweissman.com", "youtube.com"];
+  }
+  if (lower.includes("alton brown")) {
+    return ["altonbrown.com", "foodnetwork.com"];
+  }
+  if (lower.includes("ramsay")) {
+    return ["gordonramsay.com", "youtube.com"];
+  }
+  if (lower.includes("chlebowski") || lower.includes("cook well")) {
+    return ["cookwell.com", "youtube.com"];
+  }
+  return [];
+}
+
+async function resolveRecipeSourceUrls(options: {
+  recipes: any[];
+  serperApiKey?: string;
+  fetchImpl: typeof fetch;
+}): Promise<any[]> {
+  const serperKey = options.serperApiKey?.trim();
+  const baseNormalized = options.recipes.map((r) => ({
+    ...r,
+    sourceUrl: normalizeSpecificHttpUrl(r?.sourceUrl),
+  }));
+
+  if (!serperKey || baseNormalized.length === 0) {
+    return baseNormalized;
+  }
+
+  const fetchImpl = resolveFetch(options.fetchImpl);
+
+  const resolved = await Promise.all(
+    baseNormalized.map(async (recipe) => {
+      const title = typeof recipe?.title === "string" ? recipe.title.trim() : "";
+      const source = typeof recipe?.source === "string" ? recipe.source.trim() : "";
+      if (!title) return recipe;
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5_000);
+      try {
+        const needsRecipeWord = !/\brecipe\b/i.test(title);
+        const searchQuery = [title, source, needsRecipeWord ? "recipe" : ""]
+          .filter(Boolean)
+          .join(" ");
+
+        const res = await fetchImpl("https://google.serper.dev/search", {
+          method: "POST",
+          headers: {
+            "X-API-KEY": serperKey,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ q: searchQuery, num: 5 }),
+          signal: controller.signal,
+        });
+
+        if (!res.ok) return recipe;
+
+        const data = (await res.json()) as {
+          organic?: Array<{ link?: string; title?: string }>;
+        };
+        const organic = (Array.isArray(data?.organic) ? data.organic : []).filter((item) => {
+          if (!item?.link || !/^https?:\/\//i.test(item.link)) return false;
+          const lower = `${item.link} ${item.title || ""}`.toLowerCase();
+          return !lower.includes("jamieoliver.com") && !lower.includes("jamie oliver");
+        });
+
+        if (organic.length === 0) return recipe;
+
+        const preferredDomains = getPreferredDomainsForSource(source);
+        const preferredMatch =
+          preferredDomains.length > 0
+            ? organic.find((item) => {
+                try {
+                  const host = new URL(item.link!).hostname.toLowerCase();
+                  return preferredDomains.some((d) => host === d || host.endsWith(`.${d}`));
+                } catch {
+                  return false;
+                }
+              })
+            : undefined;
+
+        const nonSocialFallback = organic.find((item) => {
+          try {
+            const host = new URL(item.link!).hostname.toLowerCase();
+            return !host.includes("pinterest.") && !host.includes("tiktok.") && !host.includes("instagram.");
+          } catch {
+            return true;
+          }
+        });
+
+        const chosenUrl = (preferredMatch || nonSocialFallback || organic[0])?.link;
+        if (chosenUrl) {
+          return { ...recipe, sourceUrl: chosenUrl };
+        }
+        return recipe;
+      } catch {
+        return recipe;
+      } finally {
+        clearTimeout(timer);
+      }
+    })
+  );
+
+  return resolved;
+}
+
 export async function searchTopRecipes(
   options: SearchTopRecipesOptions
 ): Promise<ApiActionResult<{ recipes: any[] }>> {
@@ -678,14 +824,22 @@ Return EXACTLY 5 recipes, ranked from ${startRank} to ${endRank}, as a valid JSO
 
       const recipes = extractJsonArray(responseText);
 
-      const filteredRecipes = recipes.filter((r: any) => {
-        const src = (r.source || "").toLowerCase();
-        const ttl = (r.title || "").toLowerCase();
-        const desc = (r.description || "").toLowerCase();
-        return !(src.includes("jamie oliver") || ttl.includes("jamie oliver") || desc.includes("jamie oliver"));
+      const filteredRecipes = recipes
+        .filter((r: any) => {
+          const src = (r.source || "").toLowerCase();
+          const ttl = (r.title || "").toLowerCase();
+          const desc = (r.description || "").toLowerCase();
+          return !(src.includes("jamie oliver") || ttl.includes("jamie oliver") || desc.includes("jamie oliver"));
+        })
+        .slice(0, 5);
+
+      const recipesWithVerifiedUrls = await resolveRecipeSourceUrls({
+        recipes: filteredRecipes,
+        serperApiKey: serperKey,
+        fetchImpl,
       });
 
-      return { ok: true, status: 200, data: { recipes: filteredRecipes.slice(0, 5) } };
+      return { ok: true, status: 200, data: { recipes: recipesWithVerifiedUrls } };
     } catch (error: any) {
       geminiError = error;
       console.error("Top Recipe Search Gemini Error:", error);

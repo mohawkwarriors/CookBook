@@ -13,6 +13,7 @@ import {
   BookOpen,
   Flame,
   Globe,
+  ExternalLink,
 } from "lucide-react";
 import { TopRatedRecipe } from "../types";
 import { formatTime, getMealTypeColor } from "../lib/utils";
@@ -28,6 +29,22 @@ interface Props {
   onQuickSave: () => void;
 }
 
+function getSafeSourceHref(recipe: TopRatedRecipe): string {
+  const raw = typeof recipe.sourceUrl === "string" ? recipe.sourceUrl.trim() : "";
+  if (raw) {
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        return parsed.toString();
+      }
+    } catch {
+      // fall through to search URL
+    }
+  }
+  const query = [recipe.title, recipe.source, "recipe"].filter(Boolean).join(" ");
+  return `https://www.google.com/search?q=${encodeURIComponent(query)}`;
+}
+
 const TopRatedSearchCard: React.FC<Props> = ({
   recipe,
   index,
@@ -38,6 +55,8 @@ const TopRatedSearchCard: React.FC<Props> = ({
   onSelect,
   onQuickSave,
 }) => {
+  const sourceHref = getSafeSourceHref(recipe);
+
   return (
     <div className="bg-card border border-border rounded-2xl p-4 sm:p-5 transition-colors hover:border-foreground/20">
       <div className="flex items-start justify-between gap-4">
@@ -48,9 +67,16 @@ const TopRatedSearchCard: React.FC<Props> = ({
             </span>
 
             {recipe.source && (
-              <span className="text-xs font-medium px-2.5 py-0.5 rounded-full bg-secondary text-foreground truncate max-w-[200px] sm:max-w-none">
-                {recipe.source}
-              </span>
+              <a
+                href={sourceHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={`Open original source: ${recipe.source}`}
+                className="inline-flex items-center gap-1 text-xs font-medium px-2.5 py-0.5 rounded-full bg-secondary text-foreground hover:bg-foreground hover:text-background transition-colors truncate max-w-[220px] sm:max-w-none"
+              >
+                <span className="truncate">{recipe.source}</span>
+                <ExternalLink className="w-3 h-3 shrink-0 opacity-75" />
+              </a>
             )}
 
             {recipe.rating && (
@@ -63,7 +89,15 @@ const TopRatedSearchCard: React.FC<Props> = ({
           </div>
 
           <h3 className="text-base font-semibold text-foreground tracking-tight leading-snug">
-            {recipe.title}
+            <a
+              href={sourceHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-baseline gap-1.5 hover:underline decoration-foreground/40 underline-offset-2 group"
+            >
+              <span>{recipe.title}</span>
+              <ExternalLink className="w-3.5 h-3.5 text-muted-foreground opacity-65 group-hover:opacity-100 transition-opacity shrink-0 translate-y-0.5" />
+            </a>
           </h3>
           {recipe.description && (
             <p className="text-xs sm:text-sm text-muted-foreground mt-1 line-clamp-2 leading-relaxed">

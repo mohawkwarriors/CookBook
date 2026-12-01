@@ -233,4 +233,93 @@ describe("searchTopRecipes", () => {
     expect(result.data?.recipes[0].source).toBe("Serious Eats");
     expect(result.data?.recipes[0].rating).toBe(4.9);
   });
+
+  it("verifies and prefers matching culinary domain sourceUrls via Serper for Gemini results", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("generativelanguage.googleapis.com")) {
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify([
+                        {
+                          ...makeRecipePayload("Classic Carne Asada")[0],
+                          source: "NYT Cooking",
+                          sourceUrl: "https://cooking.nytimes.com",
+                        },
+                      ]),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          organic: [
+            { title: "Random Blog", link: "https://example.com/carne-asada" },
+            {
+              title: "Classic Carne Asada Recipe - NYT Cooking",
+              link: "https://cooking.nytimes.com/recipes/1234-classic-carne-asada",
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    });
+
+    const result = await searchTopRecipes({
+      query: "carne asada",
+      geminiApiKey: "test-key",
+      serperApiKey: "serper-key",
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.data?.recipes[0].sourceUrl).toBe(
+      "https://cooking.nytimes.com/recipes/1234-classic-carne-asada"
+    );
+  });
+
+  it("drops bare homepage sourceUrls from Gemini when Serper is unavailable", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify([
+                      {
+                        ...makeRecipePayload("Classic Carne Asada")[0],
+                        sourceUrl: "https://www.seriouseats.com/",
+                      },
+                    ]),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    );
+
+    const result = await searchTopRecipes({
+      query: "carne asada",
+      geminiApiKey: "test-key",
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.data?.recipes[0].sourceUrl).toBe("");
+  });
 });
