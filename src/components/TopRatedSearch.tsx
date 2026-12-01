@@ -365,7 +365,7 @@ export default function TopRatedSearch({ onSelectRecipe, onQuickSave }: TopRated
             Curating top-rated recipes...
           </p>
           <p className="text-xs text-muted-foreground max-w-sm mx-auto">
-            Comparing archives from NYT Cooking, Serious Eats, America&apos;s Test Kitchen, and top chefs.
+            Comparing archives from NYT Cooking, Serious Eats, America&apos;s Test Kitchen, Guga Foods, and top chefs.
           </p>
         </div>
       )}

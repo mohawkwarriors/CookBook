@@ -4,7 +4,7 @@ const URL_OR_DOMAIN_RE =
   /(?:https?:\/\/|www\.|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|co|io|blog|tv|uk|ca|au|in|food|kitchen|recipes)\b)/i;
 
 const WEBSITE_PUBLICATION_RE =
-  /\b(?:serious eats|food lab|nyt cooking|new york times|bon app[eé]tit|allrecipes|food network|epicurious|delish|tasty|smitten kitchen|budget bytes|half baked harvest|cookie and kate|sally'?s baking addiction|minimalist baker|love and lemons|skinnytaste|recipetin eats|cafe delites|well plated|inspired taste|hebbars kitchen|feel good foodie|sugar spun run|the modern proper|paint the kitchen red|lil'? luna|moribyan|a cozy kitchen|buttermilkbysam|youtube|tiktok|instagram|pinterest|substack|website|blog)\b/i;
+  /\b(?:serious eats|food lab|nyt cooking|new york times|bon app[eé]tit|guga foods|allrecipes|food network|epicurious|delish|tasty|smitten kitchen|budget bytes|half baked harvest|cookie and kate|sally'?s baking addiction|minimalist baker|love and lemons|skinnytaste|recipetin eats|cafe delites|well plated|inspired taste|hebbars kitchen|feel good foodie|sugar spun run|the modern proper|paint the kitchen red|lil'? luna|moribyan|a cozy kitchen|buttermilkbysam|youtube|tiktok|instagram|pinterest|substack|website|blog)\b/i;
 
 const PERSONAL_ATTRIBUTION_RE =
   /\b(?:mom|mum|mama|dad|papa|grandma|grandmother|grandpa|nani|nana|dadi|dada|khala|khalo|phuppo|chachi|mami|aunt|auntie|uncle|sister|brother|cousin|family|wife|husband|neighbor|neighbour|friend)\b/i;
