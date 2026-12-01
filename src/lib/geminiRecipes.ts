@@ -33,6 +33,7 @@ const GEMINI_MODELS: GeminiModelSpec[] = [
   { id: "gemini-3.8-flash", thinkingLevel: "low", sendTemperature: false },
   { id: "gemini-2.5-flash-lite", sendTemperature: true },
   { id: "gemini-flash-latest", sendTemperature: false },
+  { id: "gemini-2.5-flash", sendTemperature: true },
 ];
 
 const GEMINI_TIMEOUT_MS = 25_000;
@@ -273,10 +274,25 @@ export function formatGeminiError(error: unknown): string {
     return "No compatible Gemini model was available for this API key (404).";
   }
 
-  return "Could not retrieve recipes at this moment. Please try again.";
+  const sanitized = rawMsg
+    .replace(/AIza[0-9A-Za-z_-]+/g, "[redacted]")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 140);
+
+  return sanitized
+    ? `Could not retrieve recipes (${sanitized}). Please try again.`
+    : "Could not retrieve recipes at this moment. Please try again.";
 }
 
 class FatalGeminiError extends Error {}
+
+function resolveFetch(customFetch?: typeof fetch): typeof fetch {
+  if (customFetch) {
+    return (...args: Parameters<typeof fetch>) => customFetch(...args);
+  }
+  return (...args: Parameters<typeof fetch>) => fetch(...args);
+}
 
 async function callGeminiJson(options: {
   apiKey: string;
@@ -285,6 +301,7 @@ async function callGeminiJson(options: {
   temperature?: number;
   fetchImpl: typeof fetch;
 }): Promise<string> {
+  const fetchImpl = resolveFetch(options.fetchImpl);
   let lastErr: Error | null = null;
 
   for (const model of GEMINI_MODELS) {
@@ -311,7 +328,7 @@ async function callGeminiJson(options: {
       }
 
       try {
-        const res = await options.fetchImpl(
+        const res = await fetchImpl(
           `https://generativelanguage.googleapis.com/v1beta/models/${model.id}:generateContent`,
           {
             method: "POST",
@@ -424,12 +441,13 @@ async function searchTopRecipesViaSerper(options: {
   serperApiKey: string;
   fetchImpl: typeof fetch;
 }): Promise<any[]> {
+  const fetchImpl = resolveFetch(options.fetchImpl);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), SERPER_TIMEOUT_MS);
 
   try {
     const page = Math.floor(Math.max(0, options.offset) / 5) + 1;
-    const res = await options.fetchImpl("https://google.serper.dev/search", {
+    const res = await fetchImpl("https://google.serper.dev/search", {
       method: "POST",
       headers: {
         "X-API-KEY": options.serperApiKey,
@@ -470,13 +488,13 @@ async function searchTopRecipesViaSerper(options: {
         const bTrusted = TRUSTED_RECIPE_DOMAINS.some((d) => b.link!.toLowerCase().includes(d)) ? 1 : 0;
         return bTrusted - aTrusted;
       })
-      .slice(0, 8);
+      .slice(0, 6);
 
     const parsedResults = await Promise.allSettled(
       candidates.map(async (item) => {
         const parsed = await parseRecipeFromUrl({
           url: item.link!,
-          fetchImpl: options.fetchImpl,
+          fetchImpl,
         });
         if (!parsed.ok || !parsed.recipe) return null;
         if (!parsed.recipe.ingredients?.length || !parsed.recipe.instructions?.length) return null;
@@ -565,7 +583,7 @@ Instructions:
       apiKey,
       prompt,
       responseSchema: RECIPE_SCHEMA,
-      fetchImpl: options.fetchImpl ?? fetch,
+      fetchImpl: resolveFetch(options.fetchImpl),
     });
 
     const parsedJson = extractJsonObject(responseText || "{}");
@@ -598,7 +616,7 @@ export async function searchTopRecipes(
 
   const apiKey = options.geminiApiKey?.trim();
   const serperKey = options.serperApiKey?.trim();
-  const fetchImpl = options.fetchImpl ?? fetch;
+  const fetchImpl = resolveFetch(options.fetchImpl);
 
   if (!apiKey && !serperKey) {
     return {

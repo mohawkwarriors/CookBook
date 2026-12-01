@@ -45,7 +45,7 @@ describe("extractGeminiCandidateText", () => {
 });
 
 describe("formatGeminiError", () => {
-  it("formats API key, 403 referrer, quota, timeout, and 404 errors clearly", () => {
+  it("formats API key, 403 referrer, quota, timeout, 404, and fallback details clearly", () => {
     expect(formatGeminiError(new Error("400 API_KEY_INVALID"))).toContain("invalid or expired");
     expect(formatGeminiError(new Error("403 PERMISSION_DENIED referer blocked"))).toContain(
       "HTTP referrer restrictions"
@@ -53,37 +53,45 @@ describe("formatGeminiError", () => {
     expect(formatGeminiError(new Error("429 RESOURCE_EXHAUSTED"))).toContain("quota");
     expect(formatGeminiError(new Error("AbortError: The operation was aborted"))).toContain("timed out");
     expect(formatGeminiError(new Error("404 NOT_FOUND"))).toContain("404");
+    expect(formatGeminiError(new Error("TypeError: Illegal invocation AIzaSySecretKey123"))).toContain(
+      "Illegal invocation [redacted]"
+    );
   });
 });
 
 describe("searchTopRecipes", () => {
-  it("handles Gemini 3.x thinking parts and filters Jamie Oliver", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          candidates: [
-            {
-              content: {
-                parts: [
-                  { thought: true, text: "Thinking..." },
-                  {
-                    text: JSON.stringify([
-                      ...makeRecipePayload("Kenji's Carne Asada"),
-                      {
-                        ...makeRecipePayload("Jamie Oliver's Carne Asada"),
-                        id: "2",
-                        source: "Jamie Oliver",
-                      },
-                    ]),
-                  },
-                ],
+  it("handles Gemini 3.x thinking parts, preserves unbound fetch this-context, and filters Jamie Oliver", async () => {
+    const fetchMock = vi.fn(function (this: unknown) {
+      if (this !== undefined && this !== globalThis) {
+        throw new TypeError("Illegal invocation");
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    { thought: true, text: "Thinking..." },
+                    {
+                      text: JSON.stringify([
+                        ...makeRecipePayload("Kenji's Carne Asada"),
+                        {
+                          ...makeRecipePayload("Jamie Oliver's Carne Asada"),
+                          id: "2",
+                          source: "Jamie Oliver",
+                        },
+                      ]),
+                    },
+                  ],
+                },
               },
-            },
-          ],
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } }
-      )
-    );
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      );
+    });
 
     const result = await searchTopRecipes({
       query: "carne asada",
