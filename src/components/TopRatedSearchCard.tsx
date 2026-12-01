@@ -199,6 +199,7 @@ const TopRatedSearchCard: React.FC<Props> = ({
         <button
           type="button"
           onClick={onExpand}
+          aria-expanded={isExpanded}
           className="w-full flex items-center justify-between py-1 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
         >
           <span className="flex items-center gap-1.5 truncate">

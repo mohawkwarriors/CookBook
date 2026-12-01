@@ -207,15 +207,28 @@ export default function TopRatedSearch({ onSelectRecipe, onQuickSave }: TopRated
   
   const [hasSearched, setHasSearched] = useState(false);
   const [searchSessionId, setSearchSessionId] = useState(0);
-  const [expandedRecipeId, setExpandedRecipeId] = useState<string | null>(null);
+  const [expandedRecipeIds, setExpandedRecipeIds] = useState<Set<string>>(() => new Set());
   const [savingRecipeId, setSavingRecipeId] = useState<string | null>(null);
   const [savedSuccessId, setSavedSuccessId] = useState<string | null>(null);
+
+  const toggleExpandRecipe = (recipeId: string) => {
+    setExpandedRecipeIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(recipeId)) {
+        next.delete(recipeId);
+      } else {
+        next.add(recipeId);
+      }
+      return next;
+    });
+  };
 
   const handleSearch = async (searchQueryText?: string, isLoadMore = false) => {
     const textToSearch = (searchQueryText ?? query).trim();
     if (!textToSearch) {
       if (hasSearched) {
         setHasSearched(false);
+        setExpandedRecipeIds(new Set());
         setSearchSessionId((n) => n + 1);
         setRecipes([...AUTO_RECOMMENDATIONS].sort(() => 0.5 - Math.random()).slice(0, 5));
       }
@@ -232,7 +245,7 @@ export default function TopRatedSearch({ onSelectRecipe, onQuickSave }: TopRated
       setIsLoadingMore(true);
     } else {
       setIsSearching(true);
-      setExpandedRecipeId(null);
+      setExpandedRecipeIds(new Set());
       setSearchSessionId((n) => n + 1);
     }
     setError(null);
@@ -314,6 +327,7 @@ export default function TopRatedSearch({ onSelectRecipe, onQuickSave }: TopRated
               setQuery(e.target.value);
               if (e.target.value === "") {
                 setHasSearched(false);
+                setExpandedRecipeIds(new Set());
                 setSearchSessionId((n) => n + 1);
                 setRecipes([...AUTO_RECOMMENDATIONS].sort(() => 0.5 - Math.random()).slice(0, 5));
               }
@@ -328,6 +342,7 @@ export default function TopRatedSearch({ onSelectRecipe, onQuickSave }: TopRated
               onClick={() => {
                 setQuery("");
                 setHasSearched(false);
+                setExpandedRecipeIds(new Set());
                 setSearchSessionId((n) => n + 1);
                 setRecipes([...AUTO_RECOMMENDATIONS].sort(() => 0.5 - Math.random()).slice(0, 5));
               }}
@@ -386,11 +401,22 @@ export default function TopRatedSearch({ onSelectRecipe, onQuickSave }: TopRated
       {/* Results List */}
       {!isSearching && recipes.length > 0 && (
         <div className="space-y-4">
-          <div className="flex items-center justify-between text-xs text-muted-foreground">
+          <div className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
             <span className="font-medium text-foreground truncate pr-2">
               {hasSearched ? `Results for "${query}"` : "Curated Recommendations"}
             </span>
-            <span className="shrink-0">Ranked by rating</span>
+            <div className="flex items-center gap-3 shrink-0">
+              {expandedRecipeIds.size > 1 && (
+                <button
+                  type="button"
+                  onClick={() => setExpandedRecipeIds(new Set())}
+                  className="text-xs font-medium text-foreground underline underline-offset-2 hover:no-underline cursor-pointer"
+                >
+                  Collapse all ({expandedRecipeIds.size})
+                </button>
+              )}
+              <span>Ranked by rating</span>
+            </div>
           </div>
 
           <motion.div
@@ -402,7 +428,7 @@ export default function TopRatedSearch({ onSelectRecipe, onQuickSave }: TopRated
           >
             {recipes.map((recipe, index) => {
               const recipeId = `${hasSearched ? "search" : "auto"}-${index}-${recipe.title || recipe.id || index}`;
-              const isExpanded = expandedRecipeId === recipeId;
+              const isExpanded = expandedRecipeIds.has(recipeId);
               const isSavingThis = savingRecipeId === recipeId;
               const isSavedThis = savedSuccessId === recipeId;
 
@@ -414,7 +440,7 @@ export default function TopRatedSearch({ onSelectRecipe, onQuickSave }: TopRated
                     isExpanded={isExpanded}
                     isSavingThis={isSavingThis}
                     isSavedThis={isSavedThis}
-                    onExpand={() => setExpandedRecipeId(isExpanded ? null : recipeId)}
+                    onExpand={() => toggleExpandRecipe(recipeId)}
                     onSelect={() => onSelectRecipe(recipe)}
                     onQuickSave={() => handleQuickSave(recipe, recipeId)}
                   />
