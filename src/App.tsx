@@ -1521,48 +1521,35 @@ export default function App() {
                   0
                 );
                 return (
-                  <div key={col.id} className="group flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setFilters(INITIAL_FILTERS);
-                        setMobileMenuOpen(false);
-                        navigate(
-                          active ? "/" : buildCollectionPath(getCollectionSlug(col, collections))
-                        );
-                        window.scrollTo({ top: 0, behavior: "smooth" });
-                      }}
-                      className={`flex-1 min-w-0 flex items-center justify-between gap-2 h-9 sm:h-8 px-2.5 rounded-lg text-[13px] transition-colors cursor-pointer ${
-                        active
-                          ? "bg-sidebar-accent text-foreground font-medium"
-                          : "text-muted-foreground hover:bg-sidebar-accent/70 hover:text-foreground"
-                      }`}
-                    >
-                      <span className="flex items-center gap-2 min-w-0">
-                        <Bookmark
-                          className={`w-3.5 h-3.5 shrink-0 ${
-                            active ? "fill-primary text-primary-dark" : ""
-                          }`}
-                        />
-                        <span className="truncate">{col.name}</span>
-                      </span>
-                      <span className="text-[11px] font-mono tabular-nums text-muted-foreground shrink-0">
-                        {validCount}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleDeleteCollection(col.id);
-                      }}
-                      className="w-8 h-8 sm:w-7 sm:h-7 rounded-md flex items-center justify-center shrink-0 opacity-70 md:opacity-0 md:pointer-events-none md:group-hover:opacity-100 md:group-hover:pointer-events-auto md:focus-visible:opacity-100 md:focus-visible:pointer-events-auto text-muted-foreground hover:text-red-500 hover:bg-background transition-all cursor-pointer"
-                      title={`Delete "${col.name}"`}
-                      aria-label={`Delete collection ${col.name}`}
-                    >
-                      <Trash2 className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
-                    </button>
-                  </div>
+                  <button
+                    key={col.id}
+                    type="button"
+                    onClick={() => {
+                      setFilters(INITIAL_FILTERS);
+                      setMobileMenuOpen(false);
+                      navigate(
+                        active ? "/" : buildCollectionPath(getCollectionSlug(col, collections))
+                      );
+                      window.scrollTo({ top: 0, behavior: "smooth" });
+                    }}
+                    className={`w-full flex items-center justify-between gap-2 h-9 sm:h-8 px-2.5 rounded-lg text-[13px] transition-colors cursor-pointer ${
+                      active
+                        ? "bg-sidebar-accent text-foreground font-medium"
+                        : "text-muted-foreground hover:bg-sidebar-accent/70 hover:text-foreground"
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <Bookmark
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          active ? "fill-primary text-primary-dark" : ""
+                        }`}
+                      />
+                      <span className="truncate">{col.name}</span>
+                    </span>
+                    <span className="text-[11px] font-mono tabular-nums text-muted-foreground shrink-0">
+                      {validCount}
+                    </span>
+                  </button>
                 );
               })}
             </div>
