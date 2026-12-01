@@ -75,6 +75,7 @@ app.post("/api/search-top-recipes", async (req, res) => {
     query: typeof req.body?.query === "string" ? req.body.query : "",
     offset: typeof req.body?.offset === "number" ? req.body.offset : 0,
     geminiApiKey: process.env.GEMINI_API_KEY,
+    serperApiKey: process.env.SERPER_API_KEY,
   });
   if (!result.ok) {
     res.status(result.status).json({ error: result.error });

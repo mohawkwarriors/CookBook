@@ -1624,14 +1624,27 @@ Rules:
 - notes: optional cooking tips or technique notes only — do NOT include website names, URLs, author credits, or "Recipe by ..." / "Source: ..." lines (the website is already linked separately).
 - Return ONLY a single JSON object with keys: title, description, cuisine, mealType, cookingTime, servings, ingredients, instructions, notes, nutrition ({ calories, protein, carbs, fat }).`;
 
-  const models = ["gemini-2.5-flash", "gemini-2.0-flash"];
+  const models: Array<{ id: string; sendTemperature?: boolean }> = [
+    { id: "gemini-3.5-flash-lite", sendTemperature: false },
+    { id: "gemini-3.6-flash", sendTemperature: false },
+    { id: "gemini-3.8-flash", sendTemperature: false },
+    { id: "gemini-2.5-flash-lite", sendTemperature: true },
+    { id: "gemini-flash-latest", sendTemperature: false },
+  ];
 
   for (const model of models) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS);
     try {
+      const generationConfig: Record<string, any> = {
+        responseMimeType: "application/json",
+      };
+      if (model.sendTemperature) {
+        generationConfig.temperature = 0.2;
+      }
+
       const res = await fetchImpl(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+        `https://generativelanguage.googleapis.com/v1beta/models/${model.id}:generateContent`,
         {
           method: "POST",
           headers: {
@@ -1640,10 +1653,7 @@ Rules:
           },
           body: JSON.stringify({
             contents: [{ parts: [{ text: prompt }] }],
-            generationConfig: {
-              temperature: 0.2,
-              responseMimeType: "application/json",
-            },
+            generationConfig,
           }),
           signal: controller.signal,
         }
@@ -1655,7 +1665,13 @@ Rules:
       }
 
       const data: any = await res.json();
-      const text: string = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+      const parts = data?.candidates?.[0]?.content?.parts;
+      const text: string = Array.isArray(parts)
+        ? parts
+            .filter((p: any) => !p?.thought && typeof p?.text === "string")
+            .map((p: any) => p.text)
+            .join("")
+        : "";
       if (!text.trim()) continue;
 
       let cleaned = text.trim();

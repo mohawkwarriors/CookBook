@@ -141,6 +141,7 @@ export default {
         query: typeof body?.query === "string" ? body.query : "",
         offset: typeof body?.offset === "number" ? body.offset : 0,
         geminiApiKey: env.GEMINI_API_KEY,
+        serperApiKey: env.SERPER_API_KEY,
       });
 
       return Response.json(result.ok ? result.data : { error: result.error }, {

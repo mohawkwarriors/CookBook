@@ -1,3 +1,5 @@
+import { parseRecipeFromUrl } from "./recipeUrlParser";
+
 export interface GenerateRecipeOptions {
   preferences: unknown;
   geminiApiKey?: string;
@@ -8,6 +10,7 @@ export interface SearchTopRecipesOptions {
   query: string;
   offset?: number;
   geminiApiKey?: string;
+  serperApiKey?: string;
   fetchImpl?: typeof fetch;
 }
 
@@ -18,13 +21,22 @@ export interface ApiActionResult<T> {
   error?: string;
 }
 
-const GEMINI_MODELS = [
-  "gemini-2.5-flash",
-  "gemini-flash-latest",
-  "gemini-2.0-flash",
+interface GeminiModelSpec {
+  id: string;
+  thinkingLevel?: "minimal" | "low";
+  sendTemperature?: boolean;
+}
+
+const GEMINI_MODELS: GeminiModelSpec[] = [
+  { id: "gemini-3.5-flash-lite", thinkingLevel: "minimal", sendTemperature: false },
+  { id: "gemini-3.6-flash", thinkingLevel: "minimal", sendTemperature: false },
+  { id: "gemini-3.8-flash", thinkingLevel: "low", sendTemperature: false },
+  { id: "gemini-2.5-flash-lite", sendTemperature: true },
+  { id: "gemini-flash-latest", sendTemperature: false },
 ];
 
-const GEMINI_TIMEOUT_MS = 30_000;
+const GEMINI_TIMEOUT_MS = 25_000;
+const SERPER_TIMEOUT_MS = 10_000;
 
 const RECIPE_SCHEMA = {
   type: "OBJECT",
@@ -137,7 +149,7 @@ const SEARCH_RECIPES_SCHEMA = {
   },
 };
 
-function extractJsonArray(text: string): any[] {
+function stripCodeFences(text: string): string {
   let cleaned = text.trim();
   if (cleaned.includes("```")) {
     const match = cleaned.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
@@ -145,6 +157,11 @@ function extractJsonArray(text: string): any[] {
       cleaned = match[1].trim();
     }
   }
+  return cleaned;
+}
+
+function extractJsonArray(text: string): any[] {
+  const cleaned = stripCodeFences(text);
 
   try {
     const res = JSON.parse(cleaned);
@@ -163,6 +180,104 @@ function extractJsonArray(text: string): any[] {
   throw new Error("Failed to parse recipe array from response");
 }
 
+function extractJsonObject(text: string): Record<string, any> {
+  const cleaned = stripCodeFences(text);
+  try {
+    const res = JSON.parse(cleaned);
+    if (res && typeof res === "object" && !Array.isArray(res)) return res;
+  } catch (e) {
+    const startIdx = cleaned.indexOf("{");
+    const endIdx = cleaned.lastIndexOf("}");
+    if (startIdx !== -1 && endIdx !== -1 && endIdx > startIdx) {
+      const slice = cleaned.slice(startIdx, endIdx + 1);
+      const res = JSON.parse(slice);
+      if (res && typeof res === "object" && !Array.isArray(res)) return res;
+    }
+    throw e;
+  }
+  return {};
+}
+
+export function extractGeminiCandidateText(payload: any): string {
+  const parts = payload?.candidates?.[0]?.content?.parts;
+  if (!Array.isArray(parts)) return "";
+  return parts
+    .filter((part: any) => !part?.thought && typeof part?.text === "string")
+    .map((part: any) => part.text)
+    .join("")
+    .trim();
+}
+
+function isFatalKeyOrAuthError(status: number, errText: string): boolean {
+  const lower = errText.toLowerCase();
+  if (status === 401 || status === 403) return true;
+  if (
+    status === 400 &&
+    (lower.includes("api_key_invalid") ||
+      lower.includes("api key not valid") ||
+      lower.includes("api key expired") ||
+      lower.includes("api_key_service_blocked"))
+  ) {
+    return true;
+  }
+  return (
+    lower.includes("permission_denied") ||
+    lower.includes("referer") ||
+    lower.includes("api has not been used")
+  );
+}
+
+function isConfigRejectionError(status: number, errText: string): boolean {
+  if (status !== 400) return false;
+  const lower = errText.toLowerCase();
+  return (
+    lower.includes("thinkingconfig") ||
+    lower.includes("thinkinglevel") ||
+    lower.includes("thinking_level") ||
+    lower.includes("temperature") ||
+    lower.includes("unknown name") ||
+    lower.includes("invalid json payload received")
+  );
+}
+
+export function formatGeminiError(error: unknown): string {
+  const rawMsg = error instanceof Error ? error.message : String(error || "");
+  const lower = rawMsg.toLowerCase();
+
+  if (lower.includes("503") || lower.includes("high demand") || lower.includes("unavailable")) {
+    return "The recipe search service is temporarily experiencing high traffic. Please try again in a few moments.";
+  }
+  if (lower.includes("429") || lower.includes("quota") || lower.includes("resource_exhausted")) {
+    return "Gemini API rate limit or quota reached. Please wait a moment or check your Gemini API quota in Google AI Studio.";
+  }
+  if (
+    lower.includes("api_key_invalid") ||
+    lower.includes("api key not valid") ||
+    lower.includes("api key expired")
+  ) {
+    return "Your GEMINI_API_KEY was rejected as invalid or expired. Please verify the key in Google AI Studio and update your secret.";
+  }
+  if (
+    lower.includes("403") ||
+    lower.includes("permission_denied") ||
+    lower.includes("referer") ||
+    lower.includes("api_key_service_blocked") ||
+    lower.includes("api has not been used")
+  ) {
+    return "Gemini API access was denied (403). Ensure the Generative Language API is enabled and the key has no HTTP referrer restrictions.";
+  }
+  if (lower.includes("abort") || lower.includes("timeout")) {
+    return "Recipe search timed out while waiting for Gemini. Please try again.";
+  }
+  if (lower.includes("404") || lower.includes("not_found")) {
+    return "No compatible Gemini model was available for this API key (404).";
+  }
+
+  return "Could not retrieve recipes at this moment. Please try again.";
+}
+
+class FatalGeminiError extends Error {}
+
 async function callGeminiJson(options: {
   apiKey: string;
   prompt: string;
@@ -173,12 +288,31 @@ async function callGeminiJson(options: {
   let lastErr: Error | null = null;
 
   for (const model of GEMINI_MODELS) {
+    let stripOptionalConfig = false;
+
     for (let attempt = 0; attempt < 2; attempt++) {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS);
+
+      const generationConfig: Record<string, any> = {
+        responseMimeType: "application/json",
+        responseSchema: options.responseSchema,
+      };
+
+      if (!stripOptionalConfig) {
+        if (model.sendTemperature && options.temperature !== undefined) {
+          generationConfig.temperature = options.temperature;
+        } else if (model.sendTemperature) {
+          generationConfig.temperature = 0.2;
+        }
+        if (model.thinkingLevel) {
+          generationConfig.thinkingConfig = { thinkingLevel: model.thinkingLevel };
+        }
+      }
+
       try {
         const res = await options.fetchImpl(
-          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+          `https://generativelanguage.googleapis.com/v1beta/models/${model.id}:generateContent`,
           {
             method: "POST",
             headers: {
@@ -187,11 +321,7 @@ async function callGeminiJson(options: {
             },
             body: JSON.stringify({
               contents: [{ parts: [{ text: options.prompt }] }],
-              generationConfig: {
-                temperature: options.temperature ?? 0.2,
-                responseMimeType: "application/json",
-                responseSchema: options.responseSchema,
-              },
+              generationConfig,
             }),
             signal: controller.signal,
           }
@@ -201,28 +331,37 @@ async function callGeminiJson(options: {
           const errText = await res.text().catch(() => "");
           const errMsg = `${res.status} ${errText}`.trim();
           lastErr = new Error(errMsg);
+          console.error(`Gemini API error (${model.id}):`, errMsg.slice(0, 500));
+
+          if (isFatalKeyOrAuthError(res.status, errText)) {
+            throw new FatalGeminiError(errMsg);
+          }
+
+          if (!stripOptionalConfig && isConfigRejectionError(res.status, errText)) {
+            stripOptionalConfig = true;
+            continue;
+          }
 
           const lower = errMsg.toLowerCase();
           const isDemand = res.status === 503 || lower.includes("high demand") || lower.includes("unavailable");
-          const isQuota = res.status === 429 || lower.includes("quota") || lower.includes("resource_exhausted");
-
-          if (isDemand) {
-            await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+          if (isDemand && attempt === 0) {
+            await new Promise((r) => setTimeout(r, 800));
             continue;
-          }
-          if (isQuota) {
-            break;
           }
           break;
         }
 
         const payload = (await res.json()) as any;
-        const text = payload?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || "";
+        const text = extractGeminiCandidateText(payload);
         if (text) {
           return text;
         }
-        lastErr = new Error(`Empty response from ${model}`);
+        lastErr = new Error(`Empty response from ${model.id}`);
+        break;
       } catch (err: any) {
+        if (err instanceof FatalGeminiError) {
+          throw err;
+        }
         lastErr = err instanceof Error ? err : new Error(String(err));
         break;
       } finally {
@@ -232,6 +371,156 @@ async function callGeminiJson(options: {
   }
 
   throw lastErr || new Error("Unable to connect to AI models at this moment. Please try again.");
+}
+
+const TRUSTED_RECIPE_DOMAINS = [
+  "seriouseats.com",
+  "nytimes.com",
+  "americastestkitchen.com",
+  "cooksillustrated.com",
+  "bonappetit.com",
+  "simplyrecipes.com",
+  "recipetineats.com",
+  "allrecipes.com",
+  "foodnetwork.com",
+  "thekitchn.com",
+  "sallysbakingaddiction.com",
+  "kingarthurbaking.com",
+  "epicurious.com",
+  "food52.com",
+];
+
+function formatSourceFromUrl(rawUrl: string): string {
+  try {
+    const host = new URL(rawUrl).hostname.replace(/^www\./i, "").toLowerCase();
+    const known: Record<string, string> = {
+      "seriouseats.com": "Serious Eats",
+      "cooking.nytimes.com": "NYT Cooking",
+      "nytimes.com": "NYT Cooking",
+      "americastestkitchen.com": "America's Test Kitchen",
+      "cooksillustrated.com": "Cook's Illustrated",
+      "bonappetit.com": "Bon Appétit",
+      "simplyrecipes.com": "Simply Recipes",
+      "recipetineats.com": "RecipeTin Eats",
+      "allrecipes.com": "Allrecipes",
+      "foodnetwork.com": "Food Network",
+      "thekitchn.com": "The Kitchn",
+      "sallysbakingaddiction.com": "Sally's Baking Addiction",
+      "kingarthurbaking.com": "King Arthur Baking",
+      "epicurious.com": "Epicurious",
+      "food52.com": "Food52",
+    };
+    if (known[host]) return known[host];
+    const base = host.split(".")[0] || host;
+    return base.charAt(0).toUpperCase() + base.slice(1);
+  } catch {
+    return "Web Recipe";
+  }
+}
+
+async function searchTopRecipesViaSerper(options: {
+  query: string;
+  offset: number;
+  serperApiKey: string;
+  fetchImpl: typeof fetch;
+}): Promise<any[]> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), SERPER_TIMEOUT_MS);
+
+  try {
+    const page = Math.floor(Math.max(0, options.offset) / 5) + 1;
+    const res = await options.fetchImpl("https://google.serper.dev/search", {
+      method: "POST",
+      headers: {
+        "X-API-KEY": options.serperApiKey,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        q: `${options.query} recipe`,
+        num: 10,
+        page,
+      }),
+      signal: controller.signal,
+    });
+
+    if (!res.ok) {
+      return [];
+    }
+
+    const data = (await res.json()) as {
+      organic?: Array<{
+        title?: string;
+        link?: string;
+        snippet?: string;
+        rating?: number;
+        ratingCount?: number;
+      }>;
+    };
+
+    const organic = Array.isArray(data?.organic) ? data.organic : [];
+    const candidates = organic
+      .filter((item) => {
+        if (!item?.link || !/^https?:\/\//i.test(item.link)) return false;
+        const lower = `${item.link} ${item.title || ""} ${item.snippet || ""}`.toLowerCase();
+        if (lower.includes("jamie oliver") || lower.includes("jamieoliver.com")) return false;
+        return true;
+      })
+      .sort((a, b) => {
+        const aTrusted = TRUSTED_RECIPE_DOMAINS.some((d) => a.link!.toLowerCase().includes(d)) ? 1 : 0;
+        const bTrusted = TRUSTED_RECIPE_DOMAINS.some((d) => b.link!.toLowerCase().includes(d)) ? 1 : 0;
+        return bTrusted - aTrusted;
+      })
+      .slice(0, 8);
+
+    const parsedResults = await Promise.allSettled(
+      candidates.map(async (item) => {
+        const parsed = await parseRecipeFromUrl({
+          url: item.link!,
+          fetchImpl: options.fetchImpl,
+        });
+        if (!parsed.ok || !parsed.recipe) return null;
+        if (!parsed.recipe.ingredients?.length || !parsed.recipe.instructions?.length) return null;
+
+        return {
+          id: item.link!,
+          title: parsed.recipe.title,
+          source: formatSourceFromUrl(item.link!),
+          rating: typeof item.rating === "number" ? item.rating : undefined,
+          reviewCount:
+            typeof item.ratingCount === "number" && item.ratingCount > 0
+              ? `${item.ratingCount.toLocaleString()} reviews`
+              : undefined,
+          description: parsed.recipe.description || item.snippet || "",
+          cuisine: parsed.recipe.cuisine,
+          mealType: parsed.recipe.mealType,
+          cookingTime: parsed.recipe.cookingTime,
+          servings: parsed.recipe.servings,
+          ingredients: parsed.recipe.ingredients,
+          instructions: parsed.recipe.instructions,
+          notes: parsed.recipe.notes,
+          nutrition: parsed.recipe.nutrition,
+          sourceUrl: parsed.recipe.sourceUrl || item.link!,
+        };
+      })
+    );
+
+    const recipes: any[] = [];
+    for (const entry of parsedResults) {
+      if (entry.status === "fulfilled" && entry.value) {
+        recipes.push({
+          ...entry.value,
+          id: String(options.offset + recipes.length + 1),
+        });
+        if (recipes.length >= 5) break;
+      }
+    }
+    return recipes;
+  } catch (err) {
+    console.warn("Serper recipe fallback failed:", err);
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function generateRecipeFromPreferences(
@@ -279,7 +568,7 @@ Instructions:
       fetchImpl: options.fetchImpl ?? fetch,
     });
 
-    const parsedJson = JSON.parse(responseText || "{}");
+    const parsedJson = extractJsonObject(responseText || "{}");
     if (parsedJson.mealType === "Appetizer") {
       parsedJson.mealType = "Starter";
     }
@@ -290,10 +579,11 @@ Instructions:
 
     return { ok: true, status: 200, data: parsedJson };
   } catch (error: any) {
+    console.error("Generate Recipe Error:", error);
     return {
       ok: false,
       status: 500,
-      error: error?.message || "An error occurred while generating the recipe",
+      error: formatGeminiError(error),
     };
   }
 }
@@ -307,7 +597,10 @@ export async function searchTopRecipes(
   }
 
   const apiKey = options.geminiApiKey?.trim();
-  if (!apiKey) {
+  const serperKey = options.serperApiKey?.trim();
+  const fetchImpl = options.fetchImpl ?? fetch;
+
+  if (!apiKey && !serperKey) {
     return {
       ok: false,
       status: 500,
@@ -349,33 +642,46 @@ CRITICAL DIETARY RESTRICTION (Halal):
 
 Return EXACTLY 5 recipes, ranked from ${startRank} to ${endRank}, as a valid JSON array matching the response schema. Categorize mealType as one of "Starter", "Main", "Side", "Drink", "Dessert", or "Snack".`;
 
-  try {
-    const responseText = await callGeminiJson({
-      apiKey,
-      prompt,
-      responseSchema: SEARCH_RECIPES_SCHEMA,
-      temperature: 0.2,
-      fetchImpl: options.fetchImpl ?? fetch,
-    });
+  let geminiError: unknown = null;
 
-    const recipes = extractJsonArray(responseText);
+  if (apiKey) {
+    try {
+      const responseText = await callGeminiJson({
+        apiKey,
+        prompt,
+        responseSchema: SEARCH_RECIPES_SCHEMA,
+        temperature: 0.2,
+        fetchImpl,
+      });
 
-    const filteredRecipes = recipes.filter((r: any) => {
-      const src = (r.source || "").toLowerCase();
-      const ttl = (r.title || "").toLowerCase();
-      const desc = (r.description || "").toLowerCase();
-      return !(src.includes("jamie oliver") || ttl.includes("jamie oliver") || desc.includes("jamie oliver"));
-    });
+      const recipes = extractJsonArray(responseText);
 
-    return { ok: true, status: 200, data: { recipes: filteredRecipes.slice(0, 5) } };
-  } catch (error: any) {
-    const rawMsg = error?.message || "";
-    let friendly = "Could not retrieve recipes at this moment. Please try again.";
-    if (rawMsg.includes("503") || rawMsg.includes("high demand") || rawMsg.includes("UNAVAILABLE")) {
-      friendly = "The recipe search service is temporarily experiencing high traffic. Please try again in a few moments.";
-    } else if (rawMsg.includes("429") || rawMsg.includes("quota") || rawMsg.includes("RESOURCE_EXHAUSTED")) {
-      friendly = "Temporary rate limit reached. Please wait a moment and try again.";
+      const filteredRecipes = recipes.filter((r: any) => {
+        const src = (r.source || "").toLowerCase();
+        const ttl = (r.title || "").toLowerCase();
+        const desc = (r.description || "").toLowerCase();
+        return !(src.includes("jamie oliver") || ttl.includes("jamie oliver") || desc.includes("jamie oliver"));
+      });
+
+      return { ok: true, status: 200, data: { recipes: filteredRecipes.slice(0, 5) } };
+    } catch (error: any) {
+      geminiError = error;
+      console.error("Top Recipe Search Gemini Error:", error);
     }
-    return { ok: false, status: 500, error: friendly };
   }
+
+  if (serperKey) {
+    const serperRecipes = await searchTopRecipesViaSerper({
+      query: cleanQuery,
+      offset,
+      serperApiKey: serperKey,
+      fetchImpl,
+    });
+    if (serperRecipes.length > 0) {
+      return { ok: true, status: 200, data: { recipes: serperRecipes } };
+    }
+  }
+
+  return { ok: false, status: 500, error: formatGeminiError(geminiError) };
 }
+

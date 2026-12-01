@@ -99,7 +99,8 @@ export default function RecipeBuilderGame({ onRecipeGenerated }: RecipeBuilderGa
       });
 
       if (!res.ok) {
-        throw new Error("Failed to generate recipe.");
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || "Failed to generate recipe.");
       }
 
       const recipe: Recipe = await res.json();
