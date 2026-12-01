@@ -1379,12 +1379,15 @@ export default function App() {
       </div>
 
       {/* Sidebar Nav Groups */}
-      <div className="flex-1 overflow-y-auto overscroll-contain px-3 py-4 space-y-6">
+      <div className="flex-1 overflow-y-auto overscroll-contain px-3 py-4 space-y-5">
         {/* Primary & Admin Kitchen Navigation */}
         <nav className="space-y-1">
-          <p className="px-2.5 mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-            Kitchen
-          </p>
+          <div className="px-2.5 mb-2 flex items-center gap-2 h-6">
+            <span className="w-1.5 h-1.5 rounded-full bg-primary shrink-0" aria-hidden="true" />
+            <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-primary-dark">
+              Kitchen
+            </p>
+          </div>
 
           <button
             type="button"
@@ -1457,15 +1460,18 @@ export default function App() {
         </nav>
 
         {/* Custom Bookmarkable Collections */}
-        <div className="space-y-1.5">
-          <div className="px-2.5 flex items-center justify-between">
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-              Collections
-            </p>
+        <div className="pt-4 border-t border-sidebar-border/80 space-y-1.5">
+          <div className="px-2.5 mb-1.5 flex items-center justify-between h-6">
+            <div className="flex items-center gap-2">
+              <span className="w-1.5 h-1.5 rounded-full bg-primary shrink-0" aria-hidden="true" />
+              <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-primary-dark">
+                Collections
+              </p>
+            </div>
             <button
               type="button"
               onClick={() => setIsAddingCollection((v) => !v)}
-              className="w-8 h-8 -mr-1 rounded-md flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-sidebar-accent transition-colors cursor-pointer"
+              className="w-7 h-7 -mr-1 rounded-md flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-sidebar-accent transition-colors cursor-pointer"
               title="New collection"
               aria-label="Create new collection"
             >
@@ -1558,10 +1564,13 @@ export default function App() {
 
         {/* Dynamic Top Cuisines */}
         {sidebarStats.topCuisines.length > 0 && (
-          <div className="space-y-1">
-            <p className="px-2.5 mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-              Cuisines
-            </p>
+          <div className="pt-4 border-t border-sidebar-border/80 space-y-1">
+            <div className="px-2.5 mb-2 flex items-center gap-2 h-6">
+              <span className="w-1.5 h-1.5 rounded-full bg-primary shrink-0" aria-hidden="true" />
+              <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-primary-dark">
+                Cuisines
+              </p>
+            </div>
             {sidebarStats.topCuisines.map(([cuisineName, count]) => (
               <button
                 key={cuisineName}
