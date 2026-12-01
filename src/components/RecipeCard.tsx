@@ -130,9 +130,9 @@ const RecipeCard = memo(function RecipeCard({
   }
 
   return (
-    <article className="relative group flex flex-col select-none h-full rounded-2xl bg-card border border-border/80 p-2 sm:p-2.5 shadow-[0_2px_10px_-6px_rgba(35,26,20,0.12)] dark:shadow-[0_6px_18px_-10px_rgba(0,0,0,0.4)] hover:border-primary/45 hover:-translate-y-0.5 active:scale-[0.985] transition-all duration-150 has-[a:focus-visible]:outline-2 has-[a:focus-visible]:outline-ring has-[a:focus-visible]:outline-offset-2">
+    <article className="relative group flex flex-col select-none h-full rounded-xl active:scale-[0.985] transition-transform duration-100 has-[a:focus-visible]:outline-2 has-[a:focus-visible]:outline-ring has-[a:focus-visible]:outline-offset-2">
       {/* Cook Well 4:5 Portrait Cover Frame */}
-      <div className="relative aspect-[4/5] w-full overflow-hidden rounded-xl bg-muted border border-border/40">
+      <div className="relative aspect-[4/5] w-full overflow-hidden rounded-xl bg-muted border border-border/50">
         {hasImage ? (
           <>
             <img
@@ -196,8 +196,8 @@ const RecipeCard = memo(function RecipeCard({
         )}
       </div>
 
-      {/* Editorial Card Footer + Food Category Color Tag */}
-      <div className="flex flex-col gap-1.5 pt-2.5 px-1 pb-0.5 min-w-0">
+      {/* Borderless Editorial Text + Food Category Color Tag */}
+      <div className="flex flex-col gap-1.5 pt-2.5 px-0.5 min-w-0">
         <h3
           title={recipe.title}
           className="font-serif text-[18px] sm:text-[19px] font-semibold text-foreground leading-[1.25] tracking-[-0.01em] truncate group-hover:text-primary-dark transition-colors"
@@ -205,7 +205,7 @@ const RecipeCard = memo(function RecipeCard({
           <a
             href={href}
             onClick={handleLinkClick}
-            className="after:absolute after:inset-0 after:rounded-2xl focus:outline-none"
+            className="after:absolute after:inset-0 after:rounded-xl focus:outline-none"
           >
             {recipe.title}
           </a>
