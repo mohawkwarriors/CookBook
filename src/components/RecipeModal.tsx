@@ -44,11 +44,12 @@ interface RecipeModalProps {
   isOpen: boolean;
   isAdmin?: boolean;
   isBookmarked?: boolean;
+  isBookmarkMenuOpen?: boolean;
   isSuspended?: boolean;
   isCookingModeOpen?: boolean;
   onCookingModeChange?: (open: boolean) => void;
   shareUrl?: string;
-  onBookmark?: (recipe: Recipe) => void;
+  onBookmark?: (recipe: Recipe, anchorEl?: HTMLElement | null) => void;
   onClose: () => void;
   onEdit: (recipe: Recipe) => void;
   onDelete: (id: string) => Promise<void>;
@@ -75,6 +76,7 @@ export default function RecipeModal({
   isOpen,
   isAdmin,
   isBookmarked = false,
+  isBookmarkMenuOpen = false,
   isSuspended = false,
   isCookingModeOpen: controlledCookingModeOpen,
   onCookingModeChange,
@@ -593,11 +595,13 @@ export default function RecipeModal({
               {onBookmark && (
                 <button
                   type="button"
-                  onClick={() => onBookmark(recipe)}
+                  onClick={(e) => onBookmark(recipe, e.currentTarget)}
+                  aria-haspopup="menu"
+                  aria-expanded={isBookmarkMenuOpen}
                   className={`${
                     showDeleteConfirm ? "hidden sm:inline-flex" : "inline-flex"
                   } items-center justify-center gap-1.5 h-9 w-9 sm:w-auto sm:px-3.5 rounded-full border text-xs sm:text-sm font-medium transition-colors cursor-pointer ${
-                    isBookmarked
+                    isBookmarked || isBookmarkMenuOpen
                       ? "border-foreground bg-secondary text-foreground"
                       : "border-border bg-background text-foreground hover:bg-secondary"
                   }`}

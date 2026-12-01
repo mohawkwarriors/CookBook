@@ -12,7 +12,8 @@ interface RecipeCardProps {
   onView: (recipe: Recipe) => void;
   viewMode?: "grid" | "list";
   isBookmarked?: boolean;
-  onBookmark?: (recipe: Recipe) => void;
+  isBookmarkMenuOpen?: boolean;
+  onBookmark?: (recipe: Recipe, anchorEl?: HTMLElement | null) => void;
   imagePriority?: CardImagePriority;
 }
 
@@ -26,6 +27,7 @@ const RecipeCard = memo(function RecipeCard({
   onView,
   viewMode = "grid",
   isBookmarked = false,
+  isBookmarkMenuOpen = false,
   onBookmark,
   imagePriority = "lazy",
 }: RecipeCardProps) {
@@ -104,10 +106,12 @@ const RecipeCard = memo(function RecipeCard({
             type="button"
             onClick={(e) => {
               e.stopPropagation();
-              onBookmark(recipe);
+              onBookmark(recipe, e.currentTarget);
             }}
+            aria-haspopup="menu"
+            aria-expanded={isBookmarkMenuOpen}
             className={`relative z-10 w-9 h-9 rounded-full flex items-center justify-center transition-colors cursor-pointer shrink-0 focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2 ${
-              isBookmarked
+              isBookmarked || isBookmarkMenuOpen
                 ? "text-foreground bg-secondary"
                 : "text-muted-foreground/70 hover:text-foreground hover:bg-secondary"
             }`}
@@ -157,10 +161,12 @@ const RecipeCard = memo(function RecipeCard({
             type="button"
             onClick={(e) => {
               e.stopPropagation();
-              onBookmark(recipe);
+              onBookmark(recipe, e.currentTarget);
             }}
+            aria-haspopup="menu"
+            aria-expanded={isBookmarkMenuOpen}
             className={`absolute top-2 right-2 z-10 w-9 h-9 rounded-full flex items-center justify-center backdrop-blur-md transition-all cursor-pointer active:scale-90 focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2 ${
-              isBookmarked
+              isBookmarked || isBookmarkMenuOpen
                 ? "bg-foreground text-background shadow-sm opacity-100"
                 : hasImage
                 ? "bg-black/45 text-white hover:bg-black/70 opacity-90 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100"

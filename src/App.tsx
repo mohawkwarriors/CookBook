@@ -190,7 +190,10 @@ export default function App() {
     return [];
   });
   const [collectionsUsingLocal, setCollectionsUsingLocal] = useState(true);
-  const [bookmarkTargetRecipe, setBookmarkTargetRecipe] = useState<Recipe | null>(null);
+  const [bookmarkMenu, setBookmarkMenu] = useState<{
+    recipe: Recipe;
+    anchorEl: HTMLElement | null;
+  } | null>(null);
   const [isAddingCollection, setIsAddingCollection] = useState(false);
   const [newCollectionName, setNewCollectionName] = useState("");
   const [filters, setFilters] = useState<RecipeFilters>(INITIAL_FILTERS);
@@ -471,7 +474,7 @@ export default function App() {
   useEffect(() => {
     const hasAppOverlay =
       isLoginModalOpen || (isAdminPanelOpen && isAdmin) || mobileMenuOpen || isRecipeNotFound;
-    if (!hasAppOverlay || isDetailOpen || bookmarkTargetRecipe) return;
+    if (!hasAppOverlay || isDetailOpen || bookmarkMenu) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       e.preventDefault();
@@ -497,7 +500,7 @@ export default function App() {
     mobileMenuOpen,
     isRecipeNotFound,
     isDetailOpen,
-    bookmarkTargetRecipe,
+    bookmarkMenu,
     navigate,
   ]);
 
@@ -1108,9 +1111,17 @@ export default function App() {
     [getSlugForRecipe, navigate, currentTab]
   );
 
-  const handleBookmarkRecipe = useCallback((recipe: Recipe) => {
-    setBookmarkTargetRecipe(recipe);
-  }, []);
+  const handleBookmarkRecipe = useCallback(
+    (recipe: Recipe, anchorEl?: HTMLElement | null) => {
+      setBookmarkMenu((prev) => {
+        if (prev?.recipe.id && prev.recipe.id === recipe.id && prev.anchorEl === (anchorEl ?? null)) {
+          return null;
+        }
+        return { recipe, anchorEl: anchorEl ?? null };
+      });
+    },
+    []
+  );
 
   const persistCollectionsLocal = (next: RecipeCollection[]) => {
     setCollections(next);
@@ -2158,6 +2169,7 @@ export default function App() {
                               viewMode={viewMode}
                               imagePriority={imagePriority}
                               isBookmarked={!!recipe.id && bookmarkedRecipeIds.has(recipe.id)}
+                              isBookmarkMenuOpen={!!recipe.id && bookmarkMenu?.recipe.id === recipe.id}
                               onBookmark={handleBookmarkRecipe}
                               onView={handleViewRecipe}
                             />
@@ -2345,7 +2357,8 @@ export default function App() {
         recipe={activeRecipe}
         isAdmin={isAdmin}
         isBookmarked={!!activeRecipe?.id && bookmarkedRecipeIds.has(activeRecipe.id)}
-        isSuspended={Boolean(bookmarkTargetRecipe)}
+        isBookmarkMenuOpen={!!activeRecipe?.id && bookmarkMenu?.recipe.id === activeRecipe.id}
+        isSuspended={Boolean(bookmarkMenu)}
         isCookingModeOpen={isCookingModeOpen}
         onCookingModeChange={(open) => {
           if (!activeRecipe) return;
@@ -2449,18 +2462,19 @@ export default function App() {
         </div>
       )}
 
-      {/* Save to Collection Modal (lazy-loaded on demand) */}
-      {bookmarkTargetRecipe && (
+      {/* Save to Collection Android-Style Dropdown (lazy-loaded on demand) */}
+      {bookmarkMenu && (
         <ViewErrorBoundary
           fallbackLabel="Collections"
-          onReset={() => setBookmarkTargetRecipe(null)}
+          onReset={() => setBookmarkMenu(null)}
         >
           <Suspense fallback={null}>
             <CollectionPickerModal
-              recipe={bookmarkTargetRecipe}
+              recipe={bookmarkMenu.recipe}
+              anchorEl={bookmarkMenu.anchorEl}
               collections={collections}
               validRecipeIds={recipeIdSet}
-              onClose={() => setBookmarkTargetRecipe(null)}
+              onClose={() => setBookmarkMenu(null)}
               onToggleRecipeInCollection={handleToggleRecipeInCollection}
               onCreateCollection={handleCreateCollection}
             />
