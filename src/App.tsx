@@ -1355,7 +1355,7 @@ export default function App() {
               : "Cookbook — Home (Double-click to sign in)"
           }
         >
-          <span className="w-9 h-9 rounded-xl bg-primary/15 border border-primary/35 text-foreground p-1.5 flex items-center justify-center shrink-0 transition-transform group-hover:scale-[1.03]">
+          <span className="w-9 h-9 text-foreground flex items-center justify-center shrink-0 transition-transform group-hover:scale-[1.03]">
             <CookbookLogo className="w-full h-full" />
           </span>
           <span className="flex flex-col">
