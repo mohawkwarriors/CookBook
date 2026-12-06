@@ -28,6 +28,7 @@ import {
   buildRecipePath,
   buildCollectionPath,
   buildEditRecipePath,
+  buildDiscoverSearchPath,
 } from "./lib/router";
 import {
   slugifyTitle,
@@ -37,7 +38,7 @@ import {
   getCollectionSlug,
   findCollectionBySlugOrId,
 } from "./lib/slugs";
-import { buildRecipeSearchIndex, matchesSearchQuery } from "./lib/recipeSearch";
+import { buildWeightedRecipeSearchIndex, scoreRecipeSearchMatch } from "./lib/recipeSearch";
 import {
   BookOpen,
   Plus,
@@ -56,12 +57,14 @@ import {
   List,
   Lock,
   ArrowLeft,
+  ArrowRight,
   ArrowUpDown,
   Bookmark,
   Trash2,
   Check,
   Loader2,
   Link2,
+  Sparkles,
 } from "lucide-react";
 
 const MealPlanner = lazyWithRetry(() => import("./components/MealPlanner"), "meal-planner");
@@ -1213,21 +1216,30 @@ export default function App() {
     return set;
   }, [collections]);
 
-  // Precomputed search index (rebuilt only when recipes change) + deferred query for 60fps typing
-  const recipeSearchIndex = useMemo(() => buildRecipeSearchIndex(recipes), [recipes]);
+  // Precomputed weighted search index (rebuilt only when recipes change) + deferred query for 60fps typing
+  const recipeSearchIndex = useMemo(() => buildWeightedRecipeSearchIndex(recipes), [recipes]);
   const deferredSearchQuery = useDeferredValue(filters.searchQuery);
 
   // Filtered & Sorted Recipes
   const filteredRecipes = useMemo(() => {
     const activeIds = activeCollection ? new Set(activeCollection.recipeIds) : null;
+    const hasSearchQuery = Boolean(deferredSearchQuery.trim());
+    const relevanceScores = hasSearchQuery ? new Map<Recipe, number>() : null;
 
     const list = recipes.filter((recipe) => {
       if (activeIds && (!recipe.id || !activeIds.has(recipe.id))) {
         return false;
       }
 
-      const haystack = recipeSearchIndex.get(recipe) ?? "";
-      const matchesSearch = matchesSearchQuery(haystack, deferredSearchQuery);
+      let matchesSearch = true;
+      if (hasSearchQuery) {
+        const entry = recipeSearchIndex.get(recipe);
+        const score = entry ? scoreRecipeSearchMatch(entry, deferredSearchQuery) : 0;
+        matchesSearch = score > 0;
+        if (matchesSearch && relevanceScores) {
+          relevanceScores.set(recipe, score);
+        }
+      }
       const matchesCuisine = filters.cuisine === "All" || recipe.cuisine === filters.cuisine;
       const matchesMealType = filters.mealType === "All" || recipe.mealType === filters.mealType;
       const matchesTime = (recipe.cookingTime || 0) <= filters.maxCookingTime;
@@ -1240,6 +1252,9 @@ export default function App() {
     }
     if (sortOrder === "az") {
       return [...list].sort((a, b) => a.title.localeCompare(b.title));
+    }
+    if (relevanceScores) {
+      return [...list].sort((a, b) => (relevanceScores.get(b) ?? 0) - (relevanceScores.get(a) ?? 0));
     }
     return list;
   }, [
@@ -2102,7 +2117,7 @@ export default function App() {
                         ? "Try clearing your search or switching filter pills."
                         : "Start building your personal home cooking library."}
                     </p>
-                    <div className="pt-2 flex justify-center gap-2">
+                    <div className="pt-2 flex flex-wrap justify-center gap-2">
                       {activeCollection && (
                         <button
                           type="button"
@@ -2110,6 +2125,19 @@ export default function App() {
                           className="h-9 px-4 rounded-full bg-foreground text-background text-xs font-medium hover:opacity-85 cursor-pointer"
                         >
                           Browse All Recipes
+                        </button>
+                      )}
+                      {isAdmin && deferredSearchQuery.trim() && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDraftRecipe(null);
+                            navigate(buildDiscoverSearchPath(deferredSearchQuery));
+                          }}
+                          className="h-9 px-4 rounded-full bg-foreground text-background text-xs font-medium hover:opacity-85 inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Sparkles className="w-3.5 h-3.5 text-primary" />
+                          <span>Search Discover for &ldquo;{deferredSearchQuery.trim()}&rdquo;</span>
                         </button>
                       )}
                       {hasActiveFilters && (
@@ -2121,7 +2149,7 @@ export default function App() {
                           Clear filters
                         </button>
                       )}
-                      {isAdmin && !activeCollection && (
+                      {isAdmin && !activeCollection && !deferredSearchQuery.trim() && (
                         <button
                           type="button"
                           onClick={() => {
@@ -2197,6 +2225,24 @@ export default function App() {
                         ? `Showing ${visibleRecipes.length} of ${filteredRecipes.length} recipes`
                         : `Showing ${filteredRecipes.length} of ${recipes.length} recipes`}
                     </p>
+
+                    {isAdmin && deferredSearchQuery.trim().length >= 2 && (
+                      <div className="flex justify-center">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDraftRecipe(null);
+                            navigate(buildDiscoverSearchPath(deferredSearchQuery));
+                          }}
+                          className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer underline underline-offset-4 decoration-border hover:decoration-foreground"
+                        >
+                          <span>
+                            Looking for something new? Search Discover for &ldquo;{deferredSearchQuery.trim()}&rdquo;
+                          </span>
+                          <ArrowRight className="w-3 h-3" />
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
               </motion.div>
@@ -2270,6 +2316,8 @@ export default function App() {
                         formId="recipe-edit-form"
                         onSavingChange={setIsSavingRecipe}
                         initialTab={route.kind === "builder" ? "builder" : "search"}
+                        initialSearchQuery={route.kind === "add" ? route.initialQuery : undefined}
+                        onConsumeInitialSearchQuery={() => navigate("/add", { replace: true })}
                       />
                     </Suspense>
                   </ViewErrorBoundary>

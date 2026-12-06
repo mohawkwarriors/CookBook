@@ -14,8 +14,11 @@ import {
   Flame,
   Globe,
   ExternalLink,
+  ShieldCheck,
+  MessageSquare,
+  PlayCircle,
 } from "lucide-react";
-import { TopRatedRecipe } from "../types";
+import { RecipeOriginType, TopRatedRecipe } from "../types";
 import { formatTime, getMealTypeColor } from "../lib/utils";
 
 interface Props {
@@ -45,6 +48,19 @@ function getSafeSourceHref(recipe: TopRatedRecipe): string {
   return `https://www.google.com/search?q=${encodeURIComponent(query)}`;
 }
 
+function getOriginBadge(originType?: RecipeOriginType) {
+  switch (originType) {
+    case "verified-web":
+      return { label: "Verified Web", Icon: ShieldCheck };
+    case "community-consensus":
+      return { label: "Community Pick", Icon: MessageSquare };
+    case "chef-video":
+      return { label: "Chef Video", Icon: PlayCircle };
+    default:
+      return null;
+  }
+}
+
 const TopRatedSearchCard: React.FC<Props> = ({
   recipe,
   index,
@@ -56,6 +72,14 @@ const TopRatedSearchCard: React.FC<Props> = ({
   onQuickSave,
 }) => {
   const sourceHref = getSafeSourceHref(recipe);
+  const originBadge = getOriginBadge(recipe.originType);
+  const numericRating =
+    typeof recipe.rating === "number"
+      ? recipe.rating
+      : typeof recipe.rating === "string"
+      ? parseFloat(recipe.rating)
+      : NaN;
+  const hasRealRating = Number.isFinite(numericRating) && numericRating > 0;
 
   return (
     <div className="bg-card border border-border rounded-2xl p-4 sm:p-5 transition-colors hover:border-foreground/20">
@@ -79,7 +103,20 @@ const TopRatedSearchCard: React.FC<Props> = ({
               </a>
             )}
 
-            {recipe.rating && (
+            {originBadge && (
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full border border-border bg-background/70 text-muted-foreground">
+                <originBadge.Icon className="w-3 h-3 text-primary-dark shrink-0" />
+                <span>{originBadge.label}</span>
+              </span>
+            )}
+
+            {recipe.styleVariant && (
+              <span className="inline-flex items-center text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-primary/12 text-foreground border border-primary/25">
+                {recipe.styleVariant}
+              </span>
+            )}
+
+            {hasRealRating && (
               <span className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground tabular-nums">
                 <Star className="w-3 h-3 fill-foreground text-foreground" />
                 <span className="text-foreground font-semibold">{recipe.rating}</span>
@@ -102,6 +139,12 @@ const TopRatedSearchCard: React.FC<Props> = ({
           {recipe.description && (
             <p className="text-xs sm:text-sm text-muted-foreground mt-1 line-clamp-2 leading-relaxed">
               {recipe.description}
+            </p>
+          )}
+          {recipe.whyChosen && (
+            <p className="text-xs text-foreground/85 mt-2 pl-2.5 border-l-2 border-primary/60 leading-relaxed">
+              <span className="font-semibold text-foreground">Why it stands out: </span>
+              {recipe.whyChosen}
             </p>
           )}
         </div>

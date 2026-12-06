@@ -322,4 +322,440 @@ describe("searchTopRecipes", () => {
     expect(result.ok).toBe(true);
     expect(result.data?.recipes[0].sourceUrl).toBe("");
   });
+
+  it("executes Tier 1 Hybrid RAG (Web + Reddit + YouTube + JSON-LD extraction + Gemini curation with variants and imageUrl)", async () => {
+    const swasthiHtml = `
+      <html><head>
+      <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "Recipe",
+        "name": "Hyderabadi Irani Chai",
+        "description": "Authentic slow-reduced milk and dum tea decoction.",
+        "image": "https://www.indianhealthyrecipes.com/wp-content/uploads/irani-chai.jpg",
+        "totalTime": "PT25M",
+        "recipeYield": "2 servings",
+        "recipeCuisine": "Indian",
+        "recipeCategory": "Drink",
+        "recipeIngredient": ["1.5 cups water", "2 tbsp loose black tea", "6 green cardamom pods", "1.5 cups whole milk"],
+        "recipeInstructions": [{"@type": "HowToStep", "text": "Simmer tea decoction under covered dum."}, {"@type": "HowToStep", "text": "Reduce whole milk separately and combine."}]
+      }
+      </script>
+      </head><body></body></html>
+    `;
+
+    const serperCalls: string[] = [];
+    let capturedPrompt = "";
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("google.serper.dev/search")) {
+        const body = JSON.parse(String(init?.body || "{}"));
+        serperCalls.push(body.q);
+        if (String(body.q).includes("site:reddit.com")) {
+          return new Response(
+            JSON.stringify({
+              organic: [
+                {
+                  title: "What is the trick to authentic Irani chai? : r/IndianFood",
+                  link: "https://www.reddit.com/r/IndianFood/comments/zczy8w/what_is_the_trick_to_irani_chai/",
+                  snippet: "Real khoya or evaporated milk + separate dum tea decoction.",
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        if (String(body.q).includes("site:youtube.com")) {
+          return new Response(
+            JSON.stringify({
+              organic: [
+                {
+                  title: "Hyderabadi Irani Chai Recipe | Ranveer Brar - YouTube",
+                  link: "https://www.youtube.com/watch?v=irani123",
+                  snippet: "Cafe style dum chai with mawa.",
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            organic: [
+              {
+                title: "Irani Chai Recipe - Swasthi's Recipes",
+                link: "https://www.indianhealthyrecipes.com/irani-chai/",
+                snippet: "Authentic Hyderabadi Irani Tea.",
+                rating: 4.9,
+                ratingCount: 410,
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
+      if (url.includes("indianhealthyrecipes.com/irani-chai")) {
+        return new Response(swasthiHtml, {
+          status: 200,
+          headers: { "Content-Type": "text/html" },
+        });
+      }
+
+      if (url.includes("generativelanguage.googleapis.com")) {
+        const body = JSON.parse(String(init?.body || "{}"));
+        capturedPrompt = body?.contents?.[0]?.parts?.[0]?.text || "";
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        recipes: [
+                          {
+                            id: "1",
+                            title: "Hyderabadi Dum Irani Chai",
+                            source: "Swasthi's Recipes",
+                            sourceRef: "SRC-1",
+                            sourceUrl: "https://www.indianhealthyrecipes.com/irani-chai/",
+                            description: "Rich slow-reduced milk and covered dum tea decoction.",
+                            whyChosen: "Separates the tea decoction under dum from reduced milk for authentic café body.",
+                            keyTechnique: "Sealed dum steeping of loose black tea with crushed cardamom.",
+                            styleVariant: "Hyderabadi Dum",
+                            cuisine: "Indian",
+                            mealType: "Beverage",
+                            cookingTime: 25,
+                            servings: 2,
+                            ingredients: [{ name: "Whole milk", amount: 1.5, unit: "cups" }],
+                            instructions: ["Steep tea decoction covered and combine with reduced milk."],
+                          },
+                          {
+                            id: "2",
+                            title: "Mumbai Café Khoya Irani Chai",
+                            source: "Curated Café Style",
+                            sourceUrl: "https://hallucinated.example.com/fake-irani-chai",
+                            description: "Velvety café-style tea enriched with mawa.",
+                            cuisine: "Desi",
+                            mealType: "Drink",
+                            cookingTime: 20,
+                            servings: 2,
+                            ingredients: [{ name: "Khoya (mawa)", amount: 2, unit: "tbsp" }],
+                            instructions: ["Simmer milk with khoya and pour over black tea decoction."],
+                          },
+                        ],
+                        suggestedVariants: [
+                          "Hyderabadi Dum Chai (Khoya)",
+                          "Mumbai Irani Café Chai",
+                          "Persian Saffron Chai",
+                        ],
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
+      return new Response("Not found", { status: 404 });
+    });
+
+    const result = await searchTopRecipes({
+      query: "irani chai",
+      mode: "authentic",
+      geminiApiKey: "test-key",
+      serperApiKey: "serper-key",
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(serperCalls.some((q) => q.includes("site:reddit.com"))).toBe(true);
+    expect(serperCalls.some((q) => q.includes("site:youtube.com"))).toBe(true);
+    expect(capturedPrompt).toContain("<RETRIEVED_EVIDENCE>");
+    expect(capturedPrompt).toContain("[SRC-1]");
+    expect(capturedPrompt).toContain("r/IndianFood");
+
+    expect(result.data?.recipes).toHaveLength(2);
+    expect(result.data?.recipes[0].originType).toBe("verified-web");
+    expect(result.data?.recipes[0].cuisine).toBe("Desi");
+    expect(result.data?.recipes[0].mealType).toBe("Drink");
+    expect(result.data?.recipes[0].styleVariant).toBe("Hyderabadi Dum");
+    expect(result.data?.recipes[0].whyChosen).toContain("dum");
+    expect(result.data?.recipes[0].imageUrl).toBe(
+      "https://www.indianhealthyrecipes.com/wp-content/uploads/irani-chai.jpg"
+    );
+    expect(result.data?.recipes[0].rating).toBe(4.9);
+
+    // Unverified hallucinated URL must not be kept or receive verified-web badge
+    expect(result.data?.recipes[1].sourceUrl).not.toBe(
+      "https://hallucinated.example.com/fake-irani-chai"
+    );
+    expect(result.data?.recipes[1].sourceUrl).not.toBe(
+      result.data?.recipes[0].sourceUrl
+    );
+    expect(result.data?.recipes[1].originType).toBe("editorial-curated");
+
+    expect(result.data?.suggestedVariants).toEqual([
+      "Hyderabadi Dum Chai (Khoya)",
+      "Mumbai Irani Café Chai",
+      "Persian Saffron Chai",
+    ]);
+    expect(result.data?.searchMeta?.strategy).toBe("hybrid-web-rag");
+    expect(result.data?.searchMeta?.communityInsightsUsed).toBe(true);
+  });
+
+  it("deduplicates excludeTitles on Show more pagination", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      recipes: [
+                        ...makeRecipePayload("Hyderabadi Dum Irani Chai"),
+                        { ...makeRecipePayload("Persian Saffron Chai")[0], id: "2" },
+                      ],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    );
+
+    const result = await searchTopRecipes({
+      query: "irani chai",
+      offset: 5,
+      excludeTitles: ["Hyderabadi Dum Irani Chai"],
+      geminiApiKey: "test-key",
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.data?.recipes).toHaveLength(1);
+    expect(result.data?.recipes[0].title).toBe("Persian Saffron Chai");
+  });
+
+  it("uses Tier 2 Google Search grounding when no Serper/Brave key and strips tools on 400 rejection", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: { message: "google_search tool not supported with schema" } }), {
+          status: 400,
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        recipes: [makeRecipePayload("Grounded Carne Asada")[0]],
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      );
+
+    const result = await searchTopRecipes({
+      query: "carne asada",
+      geminiApiKey: "test-key",
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.data?.recipes[0].title).toBe("Grounded Carne Asada");
+    const firstBody = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+    const secondBody = JSON.parse(String(fetchMock.mock.calls[1][1]?.body));
+    expect(firstBody.tools).toEqual([{ google_search: {} }]);
+    expect(secondBody.tools).toBeUndefined();
+  });
+
+  it("falls back to Tier 3 web extraction when Gemini returns empty recipes array and filters non-Halal via Brave", async () => {
+    const porkHtml = `
+      <html><head>
+      <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "Recipe",
+        "name": "Pork Belly Tonkotsu Ramen",
+        "recipeIngredient": ["1 lb pork belly", "2 tbsp mirin"],
+        "recipeInstructions": [{"@type": "HowToStep", "text": "Braise pork belly."}]
+      }
+      </script>
+      </head><body></body></html>
+    `;
+
+    const halalHtml = `
+      <html><head>
+      <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "Recipe",
+        "name": "Chicken Shoyu Ramen",
+        "recipeCuisine": "Japanese",
+        "recipeIngredient": ["1 lb chicken thighs", "2 tbsp mirin"],
+        "recipeInstructions": [{"@type": "HowToStep", "text": "Simmer chicken broth and serve."}]
+      }
+      </script>
+      </head><body></body></html>
+    `;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("api.search.brave.com")) {
+        return new Response(
+          JSON.stringify({
+            web: {
+              results: [
+                {
+                  url: "https://example.com/pork-ramen",
+                  title: "Pork Belly Ramen",
+                  description: "Classic pork belly ramen.",
+                },
+                {
+                  url: "https://www.justonecookbook.com/chicken-ramen/",
+                  title: "Chicken Shoyu Ramen",
+                  description: "Authentic chicken ramen.",
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url.includes("example.com/pork-ramen")) {
+        return new Response(porkHtml, { status: 200, headers: { "Content-Type": "text/html" } });
+      }
+      if (url.includes("justonecookbook.com/chicken-ramen")) {
+        return new Response(halalHtml, { status: 200, headers: { "Content-Type": "text/html" } });
+      }
+      if (url.includes("generativelanguage.googleapis.com")) {
+        return new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: JSON.stringify({ recipes: [] }) }] } }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response("", { status: 404 });
+    });
+
+    const result = await searchTopRecipes({
+      query: "ramen",
+      geminiApiKey: "test-key",
+      braveApiKey: "brave-key",
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.data?.recipes).toHaveLength(1);
+    expect(result.data?.recipes[0].title).toBe("Chicken Shoyu Ramen");
+    expect(result.data?.recipes[0].source).toBe("Just One Cookbook");
+    expect(result.data?.searchMeta?.strategy).toBe("web-extracted");
+  });
+
+  it("infers chef-video and community-consensus originTypes in fallback lookup and skips generic sources", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("generativelanguage.googleapis.com")) {
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        recipes: [
+                          {
+                            ...makeRecipePayload("Hyderabadi Irani Chai")[0],
+                            source: "Ranveer Brar",
+                            sourceUrl: "",
+                          },
+                          {
+                            ...makeRecipePayload("Mumbai Café Irani Chai")[0],
+                            id: "2",
+                            source: "Curated Café Style",
+                            sourceUrl: "https://hallucinated.example.com/nope",
+                          },
+                        ],
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
+      if (url.includes("google.serper.dev/search")) {
+        const body = JSON.parse(String(init?.body || "{}"));
+        const q = String(body.q || "");
+        if (q.includes("Ranveer Brar")) {
+          return new Response(
+            JSON.stringify({
+              organic: [
+                {
+                  title: "Hyderabadi Irani Chai | Ranveer Brar",
+                  link: "https://www.youtube.com/watch?v=ranveer99",
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            organic: [
+              {
+                title: "Irani Chai Discussion : r/IndianFood",
+                link: "https://www.reddit.com/r/IndianFood/comments/abc/irani/",
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
+      return new Response("", { status: 404 });
+    });
+
+    const result = await searchTopRecipes({
+      query: "irani chai",
+      geminiApiKey: "test-key",
+      serperApiKey: "serper-key",
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.data?.recipes).toHaveLength(2);
+    expect(result.data?.recipes[0].sourceUrl).toBe("https://www.youtube.com/watch?v=ranveer99");
+    expect(result.data?.recipes[0].originType).toBe("chef-video");
+
+    // Generic source must not be attached to an unrelated Reddit/web link
+    expect(result.data?.recipes[1].sourceUrl).toBe("");
+    expect(result.data?.recipes[1].originType).toBe("editorial-curated");
+  });
 });

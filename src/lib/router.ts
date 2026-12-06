@@ -8,7 +8,7 @@ export type AppRoute =
   | { kind: "collection"; param: string }
   | { kind: "planner" }
   | { kind: "builder" }
-  | { kind: "add" }
+  | { kind: "add"; initialQuery?: string }
   | { kind: "edit"; param: string }
   | { kind: "rootFallback"; param: string };
 
@@ -30,8 +30,12 @@ function safeDecodeSegment(segment: string): string {
   }
 }
 
-export function parsePathname(pathname: string, state?: unknown): AppRoute {
-  const normalized = pathname.replace(/\/+$/, "") || "/";
+export function parsePathname(pathnameWithSearch: string, state?: unknown): AppRoute {
+  const qIdx = pathnameWithSearch.indexOf("?");
+  const rawPathname = qIdx === -1 ? pathnameWithSearch : pathnameWithSearch.slice(0, qIdx);
+  const rawSearch = qIdx === -1 ? "" : pathnameWithSearch.slice(qIdx + 1);
+
+  const normalized = rawPathname.replace(/\/+$/, "") || "/";
   const segments = normalized === "/" ? [] : normalized.slice(1).split("/").map(safeDecodeSegment);
   const bgTab: BackgroundTab =
     state && typeof state === "object" && (state as RouterHistoryState).backgroundTab === "mealPlan"
@@ -70,7 +74,15 @@ export function parsePathname(pathname: string, state?: unknown): AppRoute {
   }
 
   if (head === "add" && segments.length === 1) {
-    return { kind: "add" };
+    let initialQuery = "";
+    if (rawSearch) {
+      try {
+        initialQuery = (new URLSearchParams(rawSearch).get("q") || "").trim();
+      } catch {
+        initialQuery = "";
+      }
+    }
+    return initialQuery ? { kind: "add", initialQuery } : { kind: "add" };
   }
 
   if (head === "edit" && segments.length >= 2 && segments[1]) {
@@ -98,10 +110,18 @@ export function buildEditRecipePath(slug: string): string {
   return `/edit/${encodeURIComponent(slug)}`;
 }
 
+export function buildDiscoverSearchPath(query?: string): string {
+  const trimmed = (query || "").trim();
+  return trimmed ? `/add?q=${encodeURIComponent(trimmed)}` : "/add";
+}
+
 export function useAppRoute() {
   const [route, setRoute] = useState<AppRoute>(() => {
     if (typeof window === "undefined") return { kind: "home" };
-    return parsePathname(window.location.pathname, window.history.state);
+    return parsePathname(
+      `${window.location.pathname}${window.location.search}`,
+      window.history.state
+    );
   });
 
   const [hasInternalHistory, setHasInternalHistory] = useState<boolean>(() => {
@@ -113,7 +133,9 @@ export function useAppRoute() {
     if (typeof window === "undefined") return;
 
     const handlePopState = (e: PopStateEvent) => {
-      setRoute(parsePathname(window.location.pathname, e.state));
+      setRoute(
+        parsePathname(`${window.location.pathname}${window.location.search}`, e.state)
+      );
       setHasInternalHistory(Boolean((e.state as RouterHistoryState | null)?.internal));
     };
 

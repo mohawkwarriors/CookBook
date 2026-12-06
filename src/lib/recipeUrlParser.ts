@@ -5,6 +5,15 @@ export interface ParseRecipeUrlOptions {
   url: string;
   geminiApiKey?: string;
   fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+  maxRedirects?: number;
+}
+
+function resolveFetch(customFetch?: typeof fetch): typeof fetch {
+  if (customFetch) {
+    return (...args: Parameters<typeof fetch>) => customFetch(...args);
+  }
+  return (...args: Parameters<typeof fetch>) => fetch(...args);
 }
 
 export type ParsedRecipeData = Omit<Recipe, "id" | "createdAt"> & {
@@ -1731,7 +1740,9 @@ Rules:
 
 async function fetchHtmlBounded(
   initialUrl: URL,
-  fetchImpl: typeof fetch
+  fetchImpl: typeof fetch,
+  timeoutMs = FETCH_TIMEOUT_MS,
+  maxRedirects = MAX_REDIRECTS
 ): Promise<{
   ok: boolean;
   html?: string;
@@ -1741,13 +1752,15 @@ async function fetchHtmlBounded(
   error?: string;
 }> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  const safeTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : FETCH_TIMEOUT_MS;
+  const safeMaxRedirects = Number.isFinite(maxRedirects) && maxRedirects >= 0 ? Math.floor(maxRedirects) : MAX_REDIRECTS;
+  const timer = setTimeout(() => controller.abort(), safeTimeoutMs);
 
   try {
     let currentUrl = initialUrl;
     const visited = new Set<string>([currentUrl.toString()]);
 
-    for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    for (let hop = 0; hop <= safeMaxRedirects; hop++) {
       let response: Response;
       try {
         response = await fetchImpl(currentUrl.toString(), {
@@ -1783,7 +1796,7 @@ async function fetchHtmlBounded(
             error: "The website returned an incomplete redirect.",
           };
         }
-        if (hop === MAX_REDIRECTS) {
+        if (hop === safeMaxRedirects) {
           return {
             ok: false,
             status: 502,
@@ -1912,13 +1925,18 @@ async function fetchHtmlBounded(
 export async function parseRecipeFromUrl(
   options: ParseRecipeUrlOptions
 ): Promise<ParseRecipeUrlResult> {
-  const fetchImpl = options.fetchImpl ?? fetch;
+  const fetchImpl = resolveFetch(options.fetchImpl);
   const validated = validatePublicHttpUrl(options.url);
   if (!validated.ok) {
     return { ok: false, status: 400, error: validated.error };
   }
 
-  const fetched = await fetchHtmlBounded(validated.url, fetchImpl);
+  const fetched = await fetchHtmlBounded(
+    validated.url,
+    fetchImpl,
+    options.timeoutMs,
+    options.maxRedirects
+  );
 
   if (fetched.ok) {
     const structured = extractRecipeFromHtml(fetched.html, fetched.finalUrl);

@@ -37,6 +37,8 @@ interface RecipeFormModalProps {
   formId?: string;
   onSavingChange?: (isSaving: boolean) => void;
   initialTab?: AddRecipeTab;
+  initialSearchQuery?: string;
+  onConsumeInitialSearchQuery?: () => void;
 }
 
 const CUISINES = [
@@ -142,6 +144,8 @@ export default function RecipeFormModal({
   formId,
   onSavingChange,
   initialTab = "search",
+  initialSearchQuery,
+  onConsumeInitialSearchQuery,
 }: RecipeFormModalProps) {
   const [activeTab, setActiveTab] = useState<AddRecipeTab>(initialTab);
   const [url, setUrl] = useState("");
@@ -439,7 +443,7 @@ export default function RecipeFormModal({
         topRecipe.instructions && topRecipe.instructions.length > 0
           ? topRecipe.instructions
           : ["Follow chef instructions."],
-      imageUrl: topRecipe.imageUrl || "",
+      imageUrl: sanitizeImageOrDataUrl(topRecipe.imageUrl),
       sourceUrl: sanitizeHttpUrl(topRecipe.sourceUrl),
       notes: combinedNotes || "",
     };
@@ -751,6 +755,8 @@ export default function RecipeFormModal({
             transition={{ duration: 0.16 }}
           >
             <TopRatedSearch
+              initialQuery={initialSearchQuery}
+              onConsumeInitialQuery={onConsumeInitialSearchQuery}
               onSelectRecipe={handleSelectTopRecipe}
               onQuickSave={handleQuickSaveTopRecipe}
             />

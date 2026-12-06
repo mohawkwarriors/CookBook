@@ -71,11 +71,35 @@ app.post("/api/generate-recipe", async (req, res) => {
 
 app.post("/api/search-top-recipes", async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
+  const rawMode = req.body?.mode;
+  const mode =
+    rawMode === "authentic" || rawMode === "quick" || rawMode === "community"
+      ? rawMode
+      : "all";
+  const excludeTitles = Array.isArray(req.body?.excludeTitles)
+    ? req.body.excludeTitles
+        .filter((item: unknown): item is string => typeof item === "string")
+        .map((s: string) => s.trim())
+        .filter(Boolean)
+        .slice(0, 30)
+    : undefined;
+  const excludeUrls = Array.isArray(req.body?.excludeUrls)
+    ? req.body.excludeUrls
+        .filter((item: unknown): item is string => typeof item === "string")
+        .map((s: string) => s.trim())
+        .filter(Boolean)
+        .slice(0, 30)
+    : undefined;
+
   const result = await searchTopRecipes({
     query: typeof req.body?.query === "string" ? req.body.query : "",
     offset: typeof req.body?.offset === "number" ? req.body.offset : 0,
+    mode,
+    excludeTitles,
+    excludeUrls,
     geminiApiKey: process.env.GEMINI_API_KEY,
     serperApiKey: process.env.SERPER_API_KEY,
+    braveApiKey: process.env.BRAVE_SEARCH_API_KEY,
   });
   if (!result.ok) {
     res.status(result.status).json({ error: result.error });

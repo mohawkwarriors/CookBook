@@ -1,8 +1,11 @@
 import { describe, it, expect } from "vitest";
 import {
   buildRecipeSearchIndex,
+  buildWeightedRecipeSearchIndex,
+  isWithinEditDistanceOne,
   matchesSearchQuery,
   normalizeSearchText,
+  scoreRecipeSearchMatch,
 } from "../recipeSearch";
 import { Recipe } from "../../types";
 
@@ -70,18 +73,146 @@ describe("recipeSearch", () => {
     expect(matchesSearchQuery(index.get(r2)!, "focaccia")).toBe(false);
   });
 
-  it("filters 500 recipes in well under 10ms using the precomputed index", () => {
+  it("supports typo tolerance on >= 5 char culinary terms while preventing short-word false positives", () => {
+    expect(isWithinEditDistanceOne("iraini", "irani")).toBe(true);
+    expect(isWithinEditDistanceOne("focacia", "focaccia")).toBe(true);
+    expect(isWithinEditDistanceOne("biriyani", "biryani")).toBe(true);
+    expect(isWithinEditDistanceOne("jalapneo", "jalapeno")).toBe(true);
+
+    // Noise prevention
+    expect(isWithinEditDistanceOne("rice", "rich")).toBe(false);
+    expect(isWithinEditDistanceOne("rice", "dice")).toBe(false);
+    expect(isWithinEditDistanceOne("cake", "bake")).toBe(false);
+    expect(isWithinEditDistanceOne("cake", "make")).toBe(false);
+    expect(isWithinEditDistanceOne("roast", "toast")).toBe(false);
+
+    const iraniChai: Recipe = {
+      id: "irani",
+      title: "Hyderabadi Irani Chai",
+      description: "Slow simmered café tea",
+      cuisine: "Desi",
+      mealType: "Drink",
+      cookingTime: 25,
+      servings: 2,
+      ingredients: [{ name: "Green Cardamom", amount: 6, unit: "pods", group: "Tea Decoction" }],
+      instructions: ["Simmer tea under dum."],
+      notes: "Best paired with Osmania biscuits.",
+    };
+    const focaccia: Recipe = {
+      id: "foc",
+      title: "Crispy Focaccia",
+      description: "Golden crust",
+      cuisine: "Italian",
+      cookingTime: 40,
+      servings: 4,
+      ingredients: [{ name: "Russet Potatoes", amount: 2, unit: "whole" }],
+      instructions: [],
+    };
+
+    const weighted = buildWeightedRecipeSearchIndex([iraniChai, focaccia]);
+    expect(scoreRecipeSearchMatch(weighted.get(iraniChai)!, "iraini chai")).toBeGreaterThan(0);
+    expect(scoreRecipeSearchMatch(weighted.get(iraniChai)!, "osmania")).toBeGreaterThan(0);
+    expect(scoreRecipeSearchMatch(weighted.get(iraniChai)!, "decoction")).toBeGreaterThan(0);
+    expect(scoreRecipeSearchMatch(weighted.get(focaccia)!, "focacia")).toBeGreaterThan(0);
+    expect(scoreRecipeSearchMatch(weighted.get(focaccia)!, "potato")).toBeGreaterThan(0);
+  });
+
+  it("supports bidirectional plurals and preserves words ending in -us/-ss", () => {
+    const recipes: Recipe[] = [
+      {
+        id: "1",
+        title: "Crispy Potato Bites",
+        description: "",
+        cuisine: "American",
+        cookingTime: 30,
+        servings: 4,
+        ingredients: [{ name: "Taco Seasoning", amount: 1, unit: "tbsp" }],
+        instructions: [],
+      },
+      {
+        id: "2",
+        title: "Creamy Hummus Bowl",
+        description: "Served with curries",
+        cuisine: "Middle Eastern",
+        cookingTime: 15,
+        servings: 2,
+        ingredients: [{ name: "Couscous", amount: 1, unit: "cup" }],
+        instructions: [],
+      },
+    ];
+
+    const weighted = buildWeightedRecipeSearchIndex(recipes);
+    expect(scoreRecipeSearchMatch(weighted.get(recipes[0])!, "potatoes")).toBeGreaterThan(0);
+    expect(scoreRecipeSearchMatch(weighted.get(recipes[0])!, "tacos")).toBeGreaterThan(0);
+    expect(scoreRecipeSearchMatch(weighted.get(recipes[1])!, "hummus")).toBeGreaterThan(0);
+    expect(scoreRecipeSearchMatch(weighted.get(recipes[1])!, "curry")).toBeGreaterThan(0);
+  });
+
+  it("ranks title matches higher than ingredient and note matches", () => {
+    const titleMatch: Recipe = {
+      id: "title",
+      title: "Cardamom Irani Chai",
+      description: "",
+      cuisine: "Desi",
+      cookingTime: 20,
+      servings: 2,
+      ingredients: [{ name: "Black Tea", amount: 2, unit: "tbsp" }],
+      instructions: [],
+    };
+    const ingMatch: Recipe = {
+      id: "ing",
+      title: "Spiced Rice Pudding",
+      description: "",
+      cuisine: "Desi",
+      cookingTime: 40,
+      servings: 4,
+      ingredients: [{ name: "Cardamom Pods", amount: 4, unit: "" }],
+      instructions: [],
+    };
+    const notesMatch: Recipe = {
+      id: "notes",
+      title: "Almond Biscotti",
+      description: "",
+      cuisine: "Italian",
+      cookingTime: 45,
+      servings: 8,
+      ingredients: [{ name: "Almonds", amount: 1, unit: "cup" }],
+      instructions: [],
+      notes: "Optional: add a pinch of cardamom.",
+    };
+
+    const weighted = buildWeightedRecipeSearchIndex([notesMatch, ingMatch, titleMatch]);
+    const sorted = [notesMatch, ingMatch, titleMatch].sort(
+      (a, b) =>
+        scoreRecipeSearchMatch(weighted.get(b)!, "cardamom") -
+        scoreRecipeSearchMatch(weighted.get(a)!, "cardamom")
+    );
+
+    expect(sorted.map((r) => r.id)).toEqual(["title", "ing", "notes"]);
+  });
+
+  it("filters 500 recipes in well under 10ms using both legacy and weighted precomputed indexes", () => {
     const recipes = makeSyntheticRecipes(500);
     const index = buildRecipeSearchIndex(recipes);
+    const weighted = buildWeightedRecipeSearchIndex(recipes);
 
-    const start = performance.now();
-    const matches = recipes.filter((r) =>
+    const startLegacy = performance.now();
+    const legacyMatches = recipes.filter((r) =>
       matchesSearchQuery(index.get(r) ?? "", "jalapeno olive")
     );
-    const elapsedMs = performance.now() - start;
+    const legacyMs = performance.now() - startLegacy;
 
-    expect(matches).toHaveLength(1);
-    expect(matches[0].id).toBe("rec-247");
-    expect(elapsedMs).toBeLessThan(10);
+    const startWeighted = performance.now();
+    const weightedMatches = recipes.filter(
+      (r) => scoreRecipeSearchMatch(weighted.get(r)!, "jalapeno olive") > 0
+    );
+    const weightedMs = performance.now() - startWeighted;
+
+    expect(legacyMatches).toHaveLength(1);
+    expect(legacyMatches[0].id).toBe("rec-247");
+    expect(weightedMatches).toHaveLength(1);
+    expect(weightedMatches[0].id).toBe("rec-247");
+    expect(legacyMs).toBeLessThan(10);
+    expect(weightedMs).toBeLessThan(10);
   });
 });

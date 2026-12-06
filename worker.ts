@@ -127,9 +127,21 @@ export default {
         );
       }
 
-      let body: { query?: unknown; offset?: unknown } | null = null;
+      let body: {
+        query?: unknown;
+        offset?: unknown;
+        mode?: unknown;
+        excludeTitles?: unknown;
+        excludeUrls?: unknown;
+      } | null = null;
       try {
-        body = (await request.json()) as { query?: unknown; offset?: unknown } | null;
+        body = (await request.json()) as {
+          query?: unknown;
+          offset?: unknown;
+          mode?: unknown;
+          excludeTitles?: unknown;
+          excludeUrls?: unknown;
+        } | null;
       } catch {
         return Response.json(
           { error: "Invalid JSON request body." },
@@ -137,11 +149,35 @@ export default {
         );
       }
 
+      const rawMode = body?.mode;
+      const mode =
+        rawMode === "authentic" || rawMode === "quick" || rawMode === "community"
+          ? rawMode
+          : "all";
+      const excludeTitles = Array.isArray(body?.excludeTitles)
+        ? body.excludeTitles
+            .filter((item): item is string => typeof item === "string")
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .slice(0, 30)
+        : undefined;
+      const excludeUrls = Array.isArray(body?.excludeUrls)
+        ? body.excludeUrls
+            .filter((item): item is string => typeof item === "string")
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .slice(0, 30)
+        : undefined;
+
       const result = await searchTopRecipes({
         query: typeof body?.query === "string" ? body.query : "",
         offset: typeof body?.offset === "number" ? body.offset : 0,
+        mode,
+        excludeTitles,
+        excludeUrls,
         geminiApiKey: env.GEMINI_API_KEY,
         serperApiKey: env.SERPER_API_KEY,
+        braveApiKey: env.BRAVE_SEARCH_API_KEY,
       });
 
       return Response.json(result.ok ? result.data : { error: result.error }, {

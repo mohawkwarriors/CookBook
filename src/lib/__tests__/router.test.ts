@@ -4,6 +4,7 @@ import {
   buildRecipePath,
   buildCollectionPath,
   buildEditRecipePath,
+  buildDiscoverSearchPath,
 } from "../router";
 
 describe("parsePathname", () => {
@@ -44,6 +45,11 @@ describe("parsePathname", () => {
     expect(parsePathname("/planner")).toEqual({ kind: "planner" });
     expect(parsePathname("/builder/")).toEqual({ kind: "builder" });
     expect(parsePathname("/add")).toEqual({ kind: "add" });
+    expect(parsePathname("/add?q=")).toEqual({ kind: "add" });
+    expect(parsePathname("/add?q=irani%20chai")).toEqual({
+      kind: "add",
+      initialQuery: "irani chai",
+    });
     expect(parsePathname("/edit/focaccia")).toEqual({ kind: "edit", param: "focaccia" });
   });
 
@@ -70,5 +76,7 @@ describe("path builders", () => {
     expect(buildRecipePath("focaccia", true)).toBe("/recipe/focaccia/cook");
     expect(buildCollectionPath("weeknight-dinners")).toBe("/collections/weeknight-dinners");
     expect(buildEditRecipePath("focaccia")).toBe("/edit/focaccia");
+    expect(buildDiscoverSearchPath("irani chai")).toBe("/add?q=irani%20chai");
+    expect(buildDiscoverSearchPath("   ")).toBe("/add");
   });
 });

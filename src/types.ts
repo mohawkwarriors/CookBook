@@ -29,12 +29,30 @@ export interface Recipe {
   createdAt?: string;
 }
 
+export type SearchFocusMode = "all" | "authentic" | "quick" | "community";
+
+export type RecipeOriginType =
+  | "verified-web"
+  | "community-consensus"
+  | "chef-video"
+  | "editorial-curated";
+
 export interface TopRatedRecipe extends Recipe {
   source?: string;
   rating?: number | string;
   reviewCount?: string;
   keyTechnique?: string;
   whyChosen?: string;
+  styleVariant?: string;
+  originType?: RecipeOriginType;
+}
+
+export interface RecipeSearchMeta {
+  mode: SearchFocusMode;
+  strategy: "hybrid-web-rag" | "gemini-grounded" | "gemini-curated" | "web-extracted";
+  sourcesConsulted: number;
+  communityInsightsUsed: boolean;
+  broadenedQuery?: string;
 }
 
 export interface MealPlanEntry {
