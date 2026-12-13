@@ -161,10 +161,10 @@ export default function InstructionStep({
             {step}
           </p>
 
-          {/* Inline Pill Timer */}
+          {/* Full-Width Step Timer Bar */}
           {initialTime !== null && !isCompleted && (
             <div
-              className={`inline-flex items-center gap-2.5 py-1.5 pl-3 pr-2 rounded-full border text-xs transition-all ${
+              className={`flex w-full items-center justify-between gap-3 py-2 pl-3.5 pr-2 rounded-2xl border text-xs transition-all ${
                 isTimerRed
                   ? "border-red-300 bg-red-50 text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-400"
                   : isTimerYellow
@@ -175,36 +175,20 @@ export default function InstructionStep({
               }`}
               onClick={(e) => e.stopPropagation()}
             >
-              <Clock className="w-3.5 h-3.5 text-muted-foreground" />
-              <span className="font-mono text-sm font-semibold tabular-nums">
-                {formatTime(timeLeft)}
-              </span>
+              <div className="flex items-center gap-2 min-w-0">
+                <Clock
+                  className={`w-4 h-4 shrink-0 ${
+                    timerState === "running"
+                      ? "text-primary-dark dark:text-primary animate-pulse"
+                      : "text-muted-foreground"
+                  }`}
+                />
+                <span className="font-mono text-sm font-semibold tabular-nums">
+                  {formatTime(timeLeft)}
+                </span>
+              </div>
 
-              <div className="h-3.5 w-px bg-border" />
-
-              <div className="flex items-center gap-1">
-                {timerState === "running" ? (
-                  <button
-                    type="button"
-                    onClick={handlePause}
-                    className="w-8 h-8 rounded-full bg-foreground text-background flex items-center justify-center hover:opacity-85 transition-opacity cursor-pointer"
-                    title="Pause timer"
-                    aria-label="Pause timer"
-                  >
-                    <Pause className="w-3.5 h-3.5 fill-current" />
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={handleStart}
-                    className="w-8 h-8 rounded-full bg-primary-dark text-primary-foreground dark:bg-primary dark:text-primary-foreground flex items-center justify-center hover:brightness-95 transition-all cursor-pointer"
-                    title={timeLeft === initialTime ? "Start timer" : "Resume timer"}
-                    aria-label={timeLeft === initialTime ? "Start timer" : "Resume timer"}
-                  >
-                    <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
-                  </button>
-                )}
-
+              <div className="flex items-center gap-1.5 shrink-0">
                 {timeLeft !== initialTime && (
                   <button
                     type="button"
@@ -214,6 +198,32 @@ export default function InstructionStep({
                     aria-label="Reset timer"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
+                  </button>
+                )}
+
+                {timerState === "running" ? (
+                  <button
+                    type="button"
+                    onClick={handlePause}
+                    className="h-8 px-3.5 rounded-full bg-foreground text-background text-xs font-semibold flex items-center justify-center gap-1.5 hover:opacity-85 transition-opacity cursor-pointer"
+                    title="Pause timer"
+                    aria-label="Pause timer"
+                  >
+                    <Pause className="w-3.5 h-3.5 fill-current" />
+                    <span>Pause</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleStart}
+                    className="h-8 px-3.5 rounded-full bg-primary-dark text-primary-foreground dark:bg-primary dark:text-primary-foreground text-xs font-semibold flex items-center justify-center gap-1.5 hover:brightness-95 transition-all cursor-pointer"
+                    title={timeLeft === initialTime ? "Start timer" : "Resume timer"}
+                    aria-label={timeLeft === initialTime ? "Start timer" : "Resume timer"}
+                  >
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                    <span>
+                      {timeLeft === 0 ? "Restart" : timeLeft < initialTime ? "Resume" : "Start"}
+                    </span>
                   </button>
                 )}
               </div>
