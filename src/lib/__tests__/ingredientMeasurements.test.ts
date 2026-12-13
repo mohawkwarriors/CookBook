@@ -228,11 +228,11 @@ describe("ingredientMeasurements", () => {
       expect(recipe.ingredients[0].name).toBe("Unsalted Butter*");
       expect(recipe.ingredients[1].name).toBe("All-purpose Flour");
 
-      // 1x scaling — Cups uses fractions, Grams uses decimals
-      expect(formatIngredientMeasurement(recipe.ingredients[0], "volume", 1)).toBe("¾ cup");
-      expect(formatIngredientMeasurement(recipe.ingredients[1], "volume", 1)).toBe("1¾ cups");
-      expect(formatIngredientMeasurement(recipe.ingredients[2], "volume", 1)).toBe("⅓ cup");
-      expect(formatIngredientMeasurement(recipe.ingredients[3], "volume", 1)).toBe("¾ teaspoon");
+      // 1x scaling — Cups uses full-height fractions, Grams uses decimals
+      expect(formatIngredientMeasurement(recipe.ingredients[0], "volume", 1)).toBe("3/4 cup");
+      expect(formatIngredientMeasurement(recipe.ingredients[1], "volume", 1)).toBe("1 3/4 cups");
+      expect(formatIngredientMeasurement(recipe.ingredients[2], "volume", 1)).toBe("1/3 cup");
+      expect(formatIngredientMeasurement(recipe.ingredients[3], "volume", 1)).toBe("3/4 teaspoon");
       expect(formatIngredientMeasurement(recipe.ingredients[0], "grams", 1)).toBe("168 g");
       expect(formatIngredientMeasurement(recipe.ingredients[1], "grams", 1)).toBe("220 g");
       expect(formatIngredientMeasurement(recipe.ingredients[3], "grams", 1)).toBe("3.5 g");
@@ -240,7 +240,7 @@ describe("ingredientMeasurements", () => {
       expect(formatIngredientMeasurement(recipe.ingredients[5], "grams", 1)).toBe("to taste");
 
       // 2x scaling — Cups uses fractions with proper pluralization, Grams scales cleanly
-      expect(formatIngredientMeasurement(recipe.ingredients[1], "volume", 2)).toBe("3½ cups");
+      expect(formatIngredientMeasurement(recipe.ingredients[1], "volume", 2)).toBe("3 1/2 cups");
       expect(formatIngredientMeasurement(recipe.ingredients[1], "grams", 2)).toBe("440 g");
       expect(formatIngredientMeasurement(recipe.ingredients[4], "grams", 2)).toBe("6 medium");
 
@@ -254,16 +254,16 @@ describe("ingredientMeasurements", () => {
           { name: "Salt", amount: 9, unit: "g" },
         ],
       });
-      expect(formatIngredientMeasurement(focaccia.ingredients[0], "volume", 1, "grams")).toBe("3½ cups");
-      expect(formatIngredientMeasurement(focaccia.ingredients[1], "volume", 1, "grams")).toBe("1⅓ cups");
-      expect(formatIngredientMeasurement(focaccia.ingredients[2], "volume", 1, "grams")).toBe("1½ tbsp");
-      expect(formatIngredientMeasurement(focaccia.ingredients[3], "volume", 1, "grams")).toBe("1½ tsp");
+      expect(formatIngredientMeasurement(focaccia.ingredients[0], "volume", 1, "grams")).toBe("3 1/2 cups");
+      expect(formatIngredientMeasurement(focaccia.ingredients[1], "volume", 1, "grams")).toBe("1 1/3 cups");
+      expect(formatIngredientMeasurement(focaccia.ingredients[2], "volume", 1, "grams")).toBe("1 1/2 tbsp");
+      expect(formatIngredientMeasurement(focaccia.ingredients[3], "volume", 1, "grams")).toBe("1 1/2 tsp");
     });
 
     it("handles legacy un-migrated dual-unit ingredients defensively at render time", () => {
       const legacy: Ingredient = { name: "All-purpose Flour (220g)", amount: 1.75, unit: "cup" };
       expect(getCleanIngredientDisplayName(legacy)).toBe("All-purpose Flour");
-      expect(formatIngredientMeasurement(legacy, "volume", 1)).toBe("1¾ cups");
+      expect(formatIngredientMeasurement(legacy, "volume", 1)).toBe("1 3/4 cups");
       expect(formatIngredientMeasurement(legacy, "grams", 1)).toBe("220 g");
       expect(formatIngredientMeasurement(legacy, "grams", 2)).toBe("440 g");
     });

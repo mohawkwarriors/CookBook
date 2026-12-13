@@ -1072,7 +1072,11 @@ export default function RecipeModal({
                                   </span>
                                 </span>
                                 {qtyText && (
-                                  <span className="font-mono text-sm sm:text-xs leading-snug mt-[1px] tabular-nums text-right whitespace-nowrap shrink-0 text-muted-foreground">
+                                  <span
+                                    className={`font-mono text-sm leading-snug mt-[1px] font-medium tabular-nums text-right whitespace-nowrap shrink-0 ${
+                                      isCompleted ? "text-muted-foreground" : "text-foreground/85"
+                                    }`}
+                                  >
                                     {qtyText}
                                   </span>
                                 )}

@@ -662,7 +662,7 @@ export default function CookingMode({
                               <span className="font-medium min-w-0 break-words">{cleanLabel}</span>
                             </span>
                             {qtyText && (
-                              <span className="font-mono text-sm sm:text-xs leading-snug mt-[1px] text-muted-foreground tabular-nums whitespace-nowrap shrink-0 text-right">
+                              <span className="font-mono text-sm leading-snug mt-[1px] font-medium text-foreground/80 tabular-nums whitespace-nowrap shrink-0 text-right">
                                 {qtyText}
                               </span>
                             )}
@@ -977,7 +977,11 @@ export default function CookingMode({
                             </span>
                           </span>
                           {qtyText && (
-                            <span className="font-mono text-sm sm:text-xs leading-snug mt-[1px] tabular-nums text-right whitespace-nowrap text-muted-foreground shrink-0">
+                            <span
+                              className={`font-mono text-sm leading-snug mt-[1px] font-medium tabular-nums text-right whitespace-nowrap shrink-0 ${
+                                isDone ? "text-muted-foreground" : "text-foreground/85"
+                              }`}
+                            >
                               {qtyText}
                             </span>
                           )}

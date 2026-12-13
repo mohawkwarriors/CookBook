@@ -153,7 +153,7 @@ export default function IngredientGroupCards({
 
                             {qtyText && (
                               <span
-                                className={`font-mono text-sm sm:text-xs leading-snug mt-[1px] font-semibold tabular-nums text-right whitespace-nowrap shrink-0 ${
+                                className={`font-mono text-sm leading-snug mt-[1px] font-semibold tabular-nums text-right whitespace-nowrap shrink-0 ${
                                   isCompleted
                                     ? "text-muted-foreground"
                                     : "text-foreground/85"

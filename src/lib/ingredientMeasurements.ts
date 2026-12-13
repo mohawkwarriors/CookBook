@@ -1010,23 +1010,23 @@ export function getCleanIngredientDisplayName(
   return extractDualMeasurementFromName(sourceName, ing.unit).cleanedName;
 }
 
-const KITCHEN_FRACTIONS: Array<{ value: number; glyph: string }> = [
-  { value: 0, glyph: "" },
-  { value: 1 / 8, glyph: "⅛" },
-  { value: 1 / 4, glyph: "¼" },
-  { value: 1 / 3, glyph: "⅓" },
-  { value: 3 / 8, glyph: "⅜" },
-  { value: 1 / 2, glyph: "½" },
-  { value: 5 / 8, glyph: "⅝" },
-  { value: 2 / 3, glyph: "⅔" },
-  { value: 3 / 4, glyph: "¾" },
-  { value: 7 / 8, glyph: "⅞" },
-  { value: 1, glyph: "" },
+const KITCHEN_FRACTIONS: Array<{ value: number; text: string }> = [
+  { value: 0, text: "" },
+  { value: 1 / 8, text: "1/8" },
+  { value: 1 / 4, text: "1/4" },
+  { value: 1 / 3, text: "1/3" },
+  { value: 3 / 8, text: "3/8" },
+  { value: 1 / 2, text: "1/2" },
+  { value: 5 / 8, text: "5/8" },
+  { value: 2 / 3, text: "2/3" },
+  { value: 3 / 4, text: "3/4" },
+  { value: 7 / 8, text: "7/8" },
+  { value: 1, text: "" },
 ];
 
 /**
- * Formats a positive numeric amount as a whole number or clean kitchen fraction
- * (e.g. 0.75 -> "¾", 1.25 -> "1¼", 0.33 -> "⅓", 2.25 -> "2¼", 3 -> "3").
+ * Formats a positive numeric amount as a whole number or readable full-height fraction
+ * (e.g. 0.75 -> "3/4", 1.25 -> "1 1/4", 0.33 -> "1/3", 2.25 -> "2 1/4", 3 -> "3").
  */
 export function formatFractionAmount(value: number): string {
   if (!Number.isFinite(value) || value <= 0) return "";
@@ -1053,10 +1053,10 @@ export function formatFractionAmount(value: number): string {
     return String(whole);
   }
   if (best.value === 0) {
-    return whole > 0 ? String(whole) : "⅛";
+    return whole > 0 ? String(whole) : "1/8";
   }
 
-  return whole > 0 ? `${whole}${best.glyph}` : best.glyph;
+  return whole > 0 ? `${whole} ${best.text}` : best.text;
 }
 
 function formatScaledDecimalAmount(amount: number, scaleRatio: number): string {
