@@ -4,6 +4,7 @@ import {
   canonicalizeRecipeUrl,
   cleanBaseRecipeQuery,
   formatSourceFromUrl,
+  isFastScrapeableRecipeUrl,
   isLikelyNonHalalRecipe,
   isScrapeableRecipeUrl,
   normalizeRecipeCuisine,
@@ -159,5 +160,17 @@ describe("recipeSearchSources", () => {
     expect(normalizeRecipeCuisine("Iranian")).toBe("Persian");
     expect(normalizeRecipeCuisine("Lebanese")).toBe("Middle Eastern");
     expect(normalizeRecipeMealType("Beverage", "Irani Chai")).toBe("Drink");
+  });
+
+  it("skips paywalled and bot-blocked domains in isFastScrapeableRecipeUrl while allowing open blogs", () => {
+    expect(isFastScrapeableRecipeUrl("https://cooking.nytimes.com/recipes/123-brown-butter-cookies")).toBe(false);
+    expect(isFastScrapeableRecipeUrl("https://www.bonappetit.com/recipe/brown-butter-cookies")).toBe(false);
+    expect(isFastScrapeableRecipeUrl("https://www.seriouseats.com/the-food-lab-best-chocolate-chip-cookie-recipe")).toBe(false);
+    expect(isFastScrapeableRecipeUrl("https://www.americastestkitchen.com/recipes/1234-cookies")).toBe(false);
+
+    expect(isFastScrapeableRecipeUrl("https://sallysbakingaddiction.com/chewy-chocolate-chip-cookies/")).toBe(true);
+    expect(isFastScrapeableRecipeUrl("https://www.indianhealthyrecipes.com/irani-chai/")).toBe(true);
+    expect(isFastScrapeableRecipeUrl("https://www.recipetineats.com/chocolate-chip-cookies/")).toBe(true);
+    expect(isFastScrapeableRecipeUrl("https://www.whiskaffair.com/irani-chai-recipe/")).toBe(true);
   });
 });

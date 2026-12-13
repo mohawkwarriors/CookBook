@@ -300,6 +300,11 @@ export default function TopRatedSearch({
       searchAbortRef.current?.abort();
       const controller = new AbortController();
       searchAbortRef.current = controller;
+      let timedOut = false;
+      const clientTimeoutId = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, 30_000);
 
       const currentOffset = isLoadMore ? recipes.length : 0;
       const excludeTitles = isLoadMore
@@ -377,11 +382,13 @@ export default function TopRatedSearch({
           onConsumeInitialQueryRef.current?.();
         }
       } catch (err: any) {
-        if (controller.signal.aborted || err?.name === "AbortError") {
+        if ((controller.signal.aborted || err?.name === "AbortError") && !timedOut) {
           return;
         }
         console.error("Top recipe search error:", err);
-        let message = err.message || "Failed to search recipes. Please try again.";
+        let message = timedOut
+          ? "Search took too long to respond. Please try again."
+          : err.message || "Failed to search recipes. Please try again.";
         if (message.includes("503") || message.includes("high demand") || message.includes("UNAVAILABLE")) {
           message = "The recipe search service is temporarily experiencing high traffic. Please try again in a few moments.";
         } else if (message.includes("429") || message.includes("quota") || message.includes("RESOURCE_EXHAUSTED")) {
@@ -392,6 +399,7 @@ export default function TopRatedSearch({
           onConsumeInitialQueryRef.current?.();
         }
       } finally {
+        clearTimeout(clientTimeoutId);
         if (searchAbortRef.current === controller) {
           setIsSearching(false);
           setIsLoadingMore(false);

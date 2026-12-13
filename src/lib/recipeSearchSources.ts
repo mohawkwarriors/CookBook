@@ -171,6 +171,20 @@ const NON_SCRAPEABLE_DOMAINS = [
   "quora.com",
 ];
 
+const PAYWALLED_OR_BOT_BLOCKED_DOMAINS = [
+  "nytimes.com",
+  "cooking.nytimes.com",
+  "americastestkitchen.com",
+  "cooksillustrated.com",
+  "bonappetit.com",
+  "seriouseats.com",
+  "epicurious.com",
+  "foodandwine.com",
+  "foodnetwork.com",
+  "food52.com",
+  "allrecipes.com",
+];
+
 const BLOCKED_IMAGE_DOMAINS = [
   "shutterstock.com",
   "alamy.com",
@@ -351,6 +365,20 @@ export function isScrapeableRecipeUrl(rawUrl: string): boolean {
     if (blocked.endsWith(".")) {
       if (host.includes(blocked)) return false;
     } else if (matchesDomain(host, blocked)) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+export function isFastScrapeableRecipeUrl(rawUrl: string): boolean {
+  if (!isScrapeableRecipeUrl(rawUrl)) return false;
+  const host = getHostname(rawUrl);
+  if (!host) return false;
+
+  for (const domain of PAYWALLED_OR_BOT_BLOCKED_DOMAINS) {
+    if (matchesDomain(host, domain)) {
       return false;
     }
   }

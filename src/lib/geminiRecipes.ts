@@ -12,6 +12,7 @@ import {
   cleanBaseRecipeQuery,
   formatSourceFromUrl,
   isCleanExtractedImageUrl,
+  isFastScrapeableRecipeUrl,
   isJamieOliverContent,
   isLikelyNonHalalRecipe,
   isScrapeableRecipeUrl,
@@ -61,12 +62,12 @@ interface GeminiModelSpec {
 }
 
 const SEARCH_GEMINI_MODELS: GeminiModelSpec[] = [
-  { id: "gemini-3.6-flash", thinkingLevel: "minimal", sendTemperature: false },
-  { id: "gemini-3.8-flash", thinkingLevel: "low", sendTemperature: false },
   { id: "gemini-3.5-flash-lite", thinkingLevel: "minimal", sendTemperature: false },
+  { id: "gemini-3.6-flash", thinkingLevel: "minimal", sendTemperature: false },
+  { id: "gemini-2.5-flash-lite", sendTemperature: true },
   { id: "gemini-2.5-flash", sendTemperature: true },
   { id: "gemini-flash-latest", sendTemperature: false },
-  { id: "gemini-2.5-flash-lite", sendTemperature: true },
+  { id: "gemini-3.8-flash", thinkingLevel: "minimal", sendTemperature: false },
 ];
 
 const BUILDER_GEMINI_MODELS: GeminiModelSpec[] = [
@@ -79,6 +80,7 @@ const BUILDER_GEMINI_MODELS: GeminiModelSpec[] = [
 ];
 
 const GEMINI_TIMEOUT_MS = 25_000;
+const GEMINI_SEARCH_BUDGET_MS = 18_000;
 const SEARCH_DEADLINE_MS = 24_000;
 const MAX_SEARCH_SUBREQUESTS = 18;
 
@@ -449,7 +451,7 @@ async function callGeminiJsonDetailed<T = string>(options: {
 
       const timeoutMs =
         options.deadlineAt !== undefined
-          ? Math.min(14_000, Math.max(1_000, remaining))
+          ? Math.min(10_000, Math.max(1_000, remaining))
           : GEMINI_TIMEOUT_MS;
 
       const controller = new AbortController();
@@ -522,9 +524,8 @@ async function callGeminiJsonDetailed<T = string>(options: {
           const lower = errMsg.toLowerCase();
           const isDemand =
             res.status === 503 || lower.includes("high demand") || lower.includes("unavailable");
-          if (isDemand && attempt === 0) {
-            await new Promise((r) => setTimeout(r, 800));
-            continue;
+          if (isDemand) {
+            break;
           }
           break;
         }
@@ -812,35 +813,63 @@ async function resolveMissingSourceUrls(options: {
 
   const maxLookups = options.maxLookups ?? 2;
   const fetchImpl = resolveFetch(options.fetchImpl);
-  let lookupsIssued = 0;
+
+  const pendingLookups: Array<{
+    index: number;
+    title: string;
+    source: string;
+    searchQuery: string;
+  }> = [];
+
+  for (let i = 0; i < options.recipes.length; i++) {
+    if (pendingLookups.length >= maxLookups) break;
+    const recipe = options.recipes[i];
+    if (recipe.sourceUrl) continue;
+    const title = (recipe.title || "").trim();
+    const source = (recipe.source || "").trim();
+    if (!title || isGenericSourceName(source)) continue;
+    if (!options.canSpendSubrequest()) break;
+
+    const needsRecipeWord = !/\brecipe\b/i.test(title);
+    const searchQuery = [title, source, needsRecipeWord ? "recipe" : ""].filter(Boolean).join(" ");
+    pendingLookups.push({ index: i, title, source, searchQuery });
+  }
+
+  const lookupResultsByIndex = new Map<number, WebSearchCandidate[]>();
+  if (pendingLookups.length > 0) {
+    const settled = await Promise.allSettled(
+      pendingLookups.map(async (req) => {
+        const { candidates } = await searchWebResults({
+          query: req.searchQuery,
+          num: 5,
+          page: 1,
+          serperApiKey: serperKey,
+          braveApiKey: braveKey,
+          fetchImpl,
+          timeoutMs: 2_500,
+        });
+        return { index: req.index, candidates };
+      })
+    );
+
+    for (const entry of settled) {
+      if (entry.status === "fulfilled") {
+        lookupResultsByIndex.set(entry.value.index, entry.value.candidates);
+      }
+    }
+  }
 
   const updated: TopRatedRecipe[] = [];
-  for (const recipe of options.recipes) {
-    if (recipe.sourceUrl || lookupsIssued >= maxLookups || !options.canSpendSubrequest()) {
+  for (let i = 0; i < options.recipes.length; i++) {
+    const recipe = options.recipes[i];
+    const candidates = lookupResultsByIndex.get(i);
+    if (!candidates || candidates.length === 0) {
       updated.push(recipe);
       continue;
     }
 
     const title = (recipe.title || "").trim();
     const source = (recipe.source || "").trim();
-    if (!title || isGenericSourceName(source)) {
-      updated.push(recipe);
-      continue;
-    }
-
-    lookupsIssued += 1;
-    const needsRecipeWord = !/\brecipe\b/i.test(title);
-    const searchQuery = [title, source, needsRecipeWord ? "recipe" : ""].filter(Boolean).join(" ");
-    const { candidates } = await searchWebResults({
-      query: searchQuery,
-      num: 5,
-      page: 1,
-      serperApiKey: serperKey,
-      braveApiKey: braveKey,
-      fetchImpl,
-      timeoutMs: 4_500,
-    });
-
     const availableCandidates = candidates.filter((c) => {
       const canon = canonicalizeRecipeUrl(c.url);
       return Boolean(canon && !claimedUrls.has(canon));
@@ -887,7 +916,7 @@ interface EvidenceEntry {
   parsed?: ParsedRecipeData;
 }
 
-function sanitizeUntrustedSnippet(raw: string, maxLen = 280): string {
+function sanitizeUntrustedSnippet(raw: string, maxLen = 200): string {
   return (raw || "")
     .replace(/<\/?[A-Z_]+>/g, " ")
     .replace(/\s+/g, " ")
@@ -899,7 +928,7 @@ function buildEvidenceBlock(entries: EvidenceEntry[]): string {
   if (entries.length === 0) return "";
   const lines: string[] = [];
   let totalChars = 0;
-  const MAX_TOTAL_CHARS = 8_000;
+  const MAX_TOTAL_CHARS = 3_200;
 
   for (const entry of entries) {
     const parts: string[] = [];
@@ -918,7 +947,7 @@ function buildEvidenceBlock(entries: EvidenceEntry[]): string {
 
     if (entry.parsed) {
       if (entry.parsed.description) {
-        parts.push(`Summary: ${sanitizeUntrustedSnippet(entry.parsed.description, 240)}`);
+        parts.push(`Summary: ${sanitizeUntrustedSnippet(entry.parsed.description, 200)}`);
       }
       parts.push(
         `Time: ${entry.parsed.cookingTime}m | Servings: ${entry.parsed.servings} | Cuisine: ${entry.parsed.cuisine}`
@@ -934,7 +963,7 @@ function buildEvidenceBlock(entries: EvidenceEntry[]): string {
         .join(" | ");
       parts.push(`Steps: ${steps}`);
     } else if (entry.candidate.snippet) {
-      parts.push(`Snippet: ${sanitizeUntrustedSnippet(entry.candidate.snippet, 280)}`);
+      parts.push(`Snippet: ${sanitizeUntrustedSnippet(entry.candidate.snippet, 200)}`);
     }
 
     const block = parts.join("\n");
@@ -992,9 +1021,9 @@ CULINARY CURATION & AUTHENTICITY RULES:
 2. REGIONAL & GLOBAL AUTHORITIES: Prioritize true regional specialists and heritage food writers for regional dishes (e.g., Desi/Hyderabadi: Swasthi's Recipes, Tea for Turmeric, Hebbar's Kitchen, Whisk Affair, Bong Eats, Dishoom, Khadak, Ranveer Brar; Persian/Middle Eastern: Persian Mama, Cooking With Ayeh, Middle Eats, Moribyan; East/SE Asian: Woks of Life, Just One Cookbook, Maangchi, Hot Thai Kitchen) alongside world-class test kitchens (NYT Cooking, Serious Eats, America's Test Kitchen, Cook's Illustrated, Bon Appétit, Cook Well, Guga Foods, J. Kenji López-Alt, Joshua Weissman, Gordon Ramsay) whenever appropriate. Never force Western sites onto regional dishes where they are not authentic authorities.
 3. SURFACE REGIONAL STYLE VARIANTS: If the dish spans multiple genuine culinary styles (e.g., Hyderabadi Dum Irani Chai vs. Mumbai Irani Café Chai vs. Persian Saffron Chai), represent distinct authentic styles across the 5 recipes, label each recipe's \`styleVariant\`, and return 2–4 concise clickable refinement queries in \`suggestedVariants\`.
 4. HONEST CITATIONS & RATINGS:
-   - Whenever a recipe is grounded in an entry from <RETRIEVED_EVIDENCE>, set \`sourceRef\` to its exact ref ID (e.g. "SRC-1") and \`sourceUrl\` to its exact URL.
+   - Whenever a recipe is grounded in an entry from <RETRIEVED_EVIDENCE>, set \`sourceRef\` to its exact ref ID (e.g. "SRC-1") and \`sourceUrl\` to its exact URL. NEVER reuse the same \`sourceRef\` on two recipes.
    - Only include \`rating\` and \`reviewCount\` when backed by retrieved evidence or genuinely well-known; omit them rather than inventing numbers.
-   - Write a crisp 1-sentence \`whyChosen\` explaining what makes this version stand out (technique, ingredient authenticity, or community praise).
+   - Keep \`description\` and \`whyChosen\` to 1 crisp sentence each (explaining what makes this version stand out: technique, authenticity, or community praise).
    - Set \`originType\` to "verified-web", "community-consensus", "chef-video", or "editorial-curated".
 5. STRICT NEGATIVE EXCLUSION:
    - ABSOLUTELY EXCLUDE Jamie Oliver. Never include any recipe from or affiliated with Jamie Oliver.
@@ -1003,8 +1032,8 @@ CULINARY CURATION & AUTHENTICITY RULES:
    - ABSOLUTELY NO PORK or pork derivatives (bacon, ham, lard, pancetta, prosciutto, gelatin). Adapt with Halal beef/turkey/chicken or agar-agar.
    - ABSOLUTELY NO ALCOHOL (wine, beer, liquor) except wine vinegars and mirin. Adapt cooking wine/liquor with broth, grape juice + vinegar, etc.
 7. COMPLETENESS:
-   - Return UP TO 5 recipes (ideally 5), ranked ${startRank} to ${endRank}, as JSON matching the schema.
-   - Every recipe MUST have non-empty \`ingredients\` (each with name, numeric amount, unit) and step-by-step \`instructions\`.
+   - You MUST return EXACTLY 5 distinct, complete recipes ranked ${startRank} to ${endRank} (never stop at 1 or 2), as JSON matching the schema.
+   - Every recipe MUST have non-empty \`ingredients\` (each with name, numeric amount, unit) and concise 4–7 step \`instructions\` supplied from your culinary knowledge when retrieved snippets omit full steps.
    - Categorize \`cuisine\` accurately (Desi, Persian, Middle Eastern, American, Italian, Mexican, Asian, Thai, Mediterranean, French, Japanese, Caribbean, Other) and \`mealType\` as one of "Starter", "Main", "Side", "Drink", "Dessert", or "Snack".`;
 }
 
@@ -1052,7 +1081,7 @@ function finalizeCuratedRecipes(options: {
     options.groundingUrls.map((u) => canonicalizeRecipeUrl(u)).filter(Boolean)
   );
   const seenTitles = new Set<string>(options.excludeTitleSet);
-  const seenUrls = new Set<string>(options.excludeUrlSet);
+  const batchSeenUrls = new Set<string>();
   const results: TopRatedRecipe[] = [];
 
   for (const raw of options.rawRecipes) {
@@ -1110,7 +1139,7 @@ function finalizeCuratedRecipes(options: {
       // Try matching retrieved pool when model returned bare/empty URL for a known retrieved source
       const availableRetrieved = options.retrievedCandidates.filter((c) => {
         const canon = canonicalizeRecipeUrl(c.url);
-        return Boolean(canon && !seenUrls.has(canon));
+        return Boolean(canon && !options.excludeUrlSet.has(canon) && !batchSeenUrls.has(canon));
       });
       const matchedCandidate = chooseBestCandidateUrlForRecipe(
         availableRetrieved,
@@ -1129,10 +1158,16 @@ function finalizeCuratedRecipes(options: {
       resolvedUrl = rawSpecificUrl;
     }
 
-    const finalCanon = resolvedUrl ? canonicalizeRecipeUrl(resolvedUrl) : "";
-    if (finalCanon && seenUrls.has(finalCanon)) {
-      // Duplicate URL already included
+    let finalCanon = resolvedUrl ? canonicalizeRecipeUrl(resolvedUrl) : "";
+    if (finalCanon && options.excludeUrlSet.has(finalCanon)) {
+      // Duplicate URL already included in an earlier page
       continue;
+    }
+    if (finalCanon && batchSeenUrls.has(finalCanon)) {
+      // Duplicate URL within the same batch: clear duplicate URL so the distinct recipe stays
+      resolvedUrl = "";
+      finalCanon = "";
+      matchedEntry = undefined;
     }
 
     const isVerifiedInPool = Boolean(
@@ -1229,7 +1264,7 @@ function finalizeCuratedRecipes(options: {
     }
 
     if (titleKey) seenTitles.add(titleKey);
-    if (finalCanon) seenUrls.add(finalCanon);
+    if (finalCanon) batchSeenUrls.add(finalCanon);
     results.push(recipe);
 
     if (results.length >= 5) break;
@@ -1287,8 +1322,6 @@ export async function searchTopRecipes(
   const retrievedCandidates: WebSearchCandidate[] = [];
   const candidateByCanonicalUrl = new Map<string, WebSearchCandidate>();
   const extractedByCanonicalUrl = new Map<string, ParsedRecipeData>();
-  const stage2ParsedList: Array<{ candidate: WebSearchCandidate; parsed: ParsedRecipeData }> = [];
-  const attemptedScrapeUrls = new Set<string>();
   let broadenedQuery: string | undefined;
 
   const addCandidates = (list: WebSearchCandidate[]) => {
@@ -1329,7 +1362,7 @@ export async function searchTopRecipes(
             serperApiKey: serperKey,
             braveApiKey: braveKey,
             fetchImpl,
-            timeoutMs: 5_000,
+            timeoutMs: 3_500,
           })
         )
       );
@@ -1356,14 +1389,14 @@ export async function searchTopRecipes(
         serperApiKey: serperKey,
         braveApiKey: braveKey,
         fetchImpl,
-        timeoutMs: 4_500,
+        timeoutMs: 3_500,
       });
       addCandidates(fallbackRes.candidates);
     }
   }
 
   // =========================================================================
-  // STAGE 2: Anti-SEO Ranking & Fast Parallel JSON-LD Extraction (Top 4)
+  // STAGE 2: Anti-SEO Ranking & Direct Compact Evidence Building
   // =========================================================================
   const rankedScrapeCandidates = retrievedCandidates
     .filter((c) => c.bucket === "web" && isScrapeableRecipeUrl(c.url))
@@ -1371,41 +1404,7 @@ export async function searchTopRecipes(
     .sort((a, b) => b.score - a.score)
     .map((x) => x.candidate);
 
-  const scrapeBatchCount = Math.min(4, rankedScrapeCandidates.length, MAX_SEARCH_SUBREQUESTS - subrequestsUsed);
-  if (scrapeBatchCount > 0 && Date.now() < deadlineAt) {
-    const batch = rankedScrapeCandidates.slice(0, scrapeBatchCount);
-    subrequestsUsed += batch.length;
-    for (const c of batch) {
-      const canon = canonicalizeRecipeUrl(c.url);
-      if (canon) attemptedScrapeUrls.add(canon);
-    }
-
-    const parsedSettled = await Promise.allSettled(
-      batch.map(async (candidate) => {
-        const parsed = await parseRecipeFromUrl({
-          url: candidate.url,
-          fetchImpl,
-          timeoutMs: 4_500,
-          maxRedirects: 2,
-        });
-        if (!parsed.ok || !parsed.recipe) return null;
-        if (!parsed.recipe.ingredients?.length || !parsed.recipe.instructions?.length) return null;
-        return { candidate, parsed: parsed.recipe };
-      })
-    );
-
-    for (const entry of parsedSettled) {
-      if (entry.status === "fulfilled" && entry.value) {
-        const canon = canonicalizeRecipeUrl(entry.value.candidate.url);
-        if (canon) {
-          extractedByCanonicalUrl.set(canon, entry.value.parsed);
-        }
-        stage2ParsedList.push(entry.value);
-      }
-    }
-  }
-
-  // Build Evidence Pool with [SRC-N] ref IDs
+  // Build Evidence Pool with [SRC-N] ref IDs directly from Stage 1 candidates (zero blocking HTML fetches)
   const evidenceEntries: EvidenceEntry[] = [];
   const evidenceByRef = new Map<string, EvidenceEntry>();
   const evidenceByCanonicalUrl = new Map<string, EvidenceEntry>();
@@ -1420,17 +1419,13 @@ export async function searchTopRecipes(
     evidenceByCanonicalUrl.set(canon, entry);
   };
 
-  for (const item of stage2ParsedList.slice(0, 4)) {
-    pushEvidence(item.candidate, item.parsed);
-  }
-  for (const item of rankedScrapeCandidates.slice(0, 8)) {
-    pushEvidence(item, extractedByCanonicalUrl.get(canonicalizeRecipeUrl(item.url)));
-    if (evidenceEntries.length >= 10) break;
-  }
-  for (const item of retrievedCandidates.filter((c) => c.bucket === "community").slice(0, 5)) {
+  for (const item of rankedScrapeCandidates.slice(0, 7)) {
     pushEvidence(item);
   }
-  for (const item of retrievedCandidates.filter((c) => c.bucket === "video").slice(0, 4)) {
+  for (const item of retrievedCandidates.filter((c) => c.bucket === "community").slice(0, 4)) {
+    pushEvidence(item);
+  }
+  for (const item of retrievedCandidates.filter((c) => c.bucket === "video").slice(0, 3)) {
     pushEvidence(item);
   }
 
@@ -1442,6 +1437,7 @@ export async function searchTopRecipes(
   let curatedRecipes: TopRatedRecipe[] = [];
   let suggestedVariants: string[] = [];
   let usedTierStrategy: RecipeSearchMeta["strategy"] = "gemini-curated";
+  let groundingUrlsCount = 0;
 
   // =========================================================================
   // STAGE 3: Gemini Authenticity Curation (Tier 1 RAG or Tier 2 Grounded)
@@ -1455,6 +1451,7 @@ export async function searchTopRecipes(
       excludeTitles: Array.from(excludeTitleSet),
       evidenceBlock,
     });
+    const geminiDeadlineAt = Math.min(deadlineAt, Date.now() + GEMINI_SEARCH_BUDGET_MS);
 
     try {
       const response = await callGeminiJsonDetailed<ParsedSearchPayload>({
@@ -1464,13 +1461,14 @@ export async function searchTopRecipes(
         temperature: 0.2,
         models: SEARCH_GEMINI_MODELS,
         enableGoogleSearch: useTier2Grounding,
-        deadlineAt,
+        deadlineAt: geminiDeadlineAt,
         parseAndValidate: (text) => extractSearchPayload(text),
         fetchImpl,
       });
 
       const payload = response.parsed ?? extractSearchPayload(response.text);
       suggestedVariants = payload.suggestedVariants.slice(0, 4);
+      groundingUrlsCount = response.groundingUrls.length;
 
       curatedRecipes = finalizeCuratedRecipes({
         rawRecipes: payload.recipes,
@@ -1483,7 +1481,7 @@ export async function searchTopRecipes(
         excludeUrlSet,
       });
 
-      // Optionally resolve missing URLs for named editorial sources when budget allows
+      // Optionally resolve missing URLs for named editorial sources in parallel when budget allows
       if (curatedRecipes.some((r) => !r.sourceUrl) && hasWebSearchKeys) {
         const resolved = await resolveMissingSourceUrls({
           recipes: curatedRecipes,
@@ -1509,7 +1507,7 @@ export async function searchTopRecipes(
         usedTierStrategy = "gemini-curated";
       }
 
-      if (curatedRecipes.length > 0) {
+      if (curatedRecipes.length >= 3 || (curatedRecipes.length > 0 && !hasWebSearchKeys)) {
         return {
           ok: true,
           status: 200,
@@ -1519,7 +1517,7 @@ export async function searchTopRecipes(
             searchMeta: {
               mode,
               strategy: usedTierStrategy,
-              sourcesConsulted: Math.max(sourcesConsulted, response.groundingUrls.length),
+              sourcesConsulted: Math.max(sourcesConsulted, groundingUrlsCount),
               communityInsightsUsed,
               ...(broadenedQuery ? { broadenedQuery } : {}),
             },
@@ -1533,41 +1531,49 @@ export async function searchTopRecipes(
   }
 
   // =========================================================================
-  // TIER 3: Upgraded Direct Web Extraction Fallback
-  // (Runs when Gemini fails OR returned 0 valid recipes)
+  // TIER 3: Upgraded Direct Web Extraction Fallback / Top-Up
+  // (Runs when Gemini fails OR returned < 3 valid recipes)
   // =========================================================================
-  if (hasWebSearchKeys) {
-    const tier3Recipes: TopRatedRecipe[] = [];
+  if (hasWebSearchKeys && (!apiKey || geminiError || curatedRecipes.length < 3)) {
+    const tier3DeadlineAt = Date.now() + 4_500;
+    const tier3Recipes: TopRatedRecipe[] = [...curatedRecipes];
     const tier3SeenTitles = new Set<string>(excludeTitleSet);
     const tier3SeenUrls = new Set<string>(excludeUrlSet);
+    for (const existing of curatedRecipes) {
+      const tKey = normalizeTitleKey(existing.title);
+      if (tKey) tier3SeenTitles.add(tKey);
+      const uCanon = existing.sourceUrl ? canonicalizeRecipeUrl(existing.sourceUrl) : "";
+      if (uCanon) tier3SeenUrls.add(uCanon);
+    }
     let filteredNonHalalCount = 0;
 
+    const canSpendTier3 = (count = 1) =>
+      subrequestsUsed + count <= MAX_SEARCH_SUBREQUESTS && Date.now() < tier3DeadlineAt;
+
     const tryAcceptParsed = (candidate: WebSearchCandidate, parsed: ParsedRecipeData) => {
+      if (tier3Recipes.length >= 5) return;
       if (isJamieOliverContent(`${parsed.title} ${candidate.url} ${parsed.description}`)) return;
       if (isLikelyNonHalalRecipe(parsed)) {
         filteredNonHalalCount += 1;
         return;
       }
       const titleKey = normalizeTitleKey(parsed.title);
-      const canon = canonicalizeRecipeUrl(parsed.sourceUrl || candidate.url);
+      const parsedCanon = canonicalizeRecipeUrl(parsed.sourceUrl || candidate.url);
+      const candCanon = canonicalizeRecipeUrl(candidate.url);
       if (titleKey && tier3SeenTitles.has(titleKey)) return;
-      if (canon && tier3SeenUrls.has(canon)) return;
+      if (parsedCanon && tier3SeenUrls.has(parsedCanon)) return;
+      if (candCanon && tier3SeenUrls.has(candCanon)) return;
 
       const formatted = toTopRatedFromParsed(parsed, candidate, offset + tier3Recipes.length);
       if (titleKey) tier3SeenTitles.add(titleKey);
-      if (canon) tier3SeenUrls.add(canon);
+      if (parsedCanon) tier3SeenUrls.add(parsedCanon);
+      if (candCanon) tier3SeenUrls.add(candCanon);
       tier3Recipes.push(formatted);
     };
 
-    // 1. Reuse Stage 2 parsed recipes immediately (0ms!)
-    for (const item of stage2ParsedList) {
-      tryAcceptParsed(item.candidate, item.parsed);
-      if (tier3Recipes.length >= 5) break;
-    }
-
-    // 2. If < 3 recipes, parse additional ranked candidates or run relaxed query
-    if (tier3Recipes.length < 3 && Date.now() < deadlineAt) {
-      if (rankedScrapeCandidates.length === 0 && canSpend(1)) {
+    // Parse additional ranked candidates or run relaxed query with an independent 4.5s deadline
+    if (tier3Recipes.length < 5 && Date.now() < tier3DeadlineAt) {
+      if (rankedScrapeCandidates.length === 0 && canSpendTier3(1)) {
         const base = cleanBaseRecipeQuery(cleanQuery);
         subrequestsUsed += 1;
         const relaxedRes = await searchWebResults({
@@ -1578,23 +1584,32 @@ export async function searchTopRecipes(
           serperApiKey: serperKey,
           braveApiKey: braveKey,
           fetchImpl,
-          timeoutMs: 4_500,
+          timeoutMs: 3_500,
         });
         addCandidates(relaxedRes.candidates);
       }
 
-      const unscraped = retrievedCandidates
+      const allEligible = retrievedCandidates
         .filter((c) => {
           if (c.bucket !== "web" || !isScrapeableRecipeUrl(c.url)) return false;
           const canon = canonicalizeRecipeUrl(c.url);
-          return Boolean(canon && !attemptedScrapeUrls.has(canon));
+          return Boolean(canon && !tier3SeenUrls.has(canon));
         })
         .map((c) => ({ candidate: c, score: scoreWebCandidate(c, mode) }))
         .sort((a, b) => b.score - a.score)
         .map((x) => x.candidate);
 
-      const extraCount = Math.min(4, unscraped.length, MAX_SEARCH_SUBREQUESTS - subrequestsUsed);
-      if (extraCount > 0 && Date.now() < deadlineAt) {
+      const fastCandidates = allEligible.filter((c) => isFastScrapeableRecipeUrl(c.url));
+      const unscraped =
+        fastCandidates.length >= 4
+          ? fastCandidates
+          : [
+              ...fastCandidates,
+              ...allEligible.filter((c) => !isFastScrapeableRecipeUrl(c.url)),
+            ];
+
+      const extraCount = Math.min(6, unscraped.length, MAX_SEARCH_SUBREQUESTS - subrequestsUsed);
+      if (extraCount > 0 && Date.now() < tier3DeadlineAt) {
         const extraBatch = unscraped.slice(0, extraCount);
         subrequestsUsed += extraBatch.length;
         const extraSettled = await Promise.allSettled(
@@ -1602,7 +1617,7 @@ export async function searchTopRecipes(
             const parsed = await parseRecipeFromUrl({
               url: candidate.url,
               fetchImpl,
-              timeoutMs: 4_500,
+              timeoutMs: 3_500,
               maxRedirects: 2,
             });
             if (!parsed.ok || !parsed.recipe) return null;
@@ -1626,10 +1641,11 @@ export async function searchTopRecipes(
         status: 200,
         data: {
           recipes: tier3Recipes,
+          ...(suggestedVariants.length > 0 ? { suggestedVariants } : {}),
           searchMeta: {
             mode,
-            strategy: "web-extracted",
-            sourcesConsulted: retrievedCandidates.length,
+            strategy: curatedRecipes.length > 0 ? usedTierStrategy : "web-extracted",
+            sourcesConsulted: Math.max(retrievedCandidates.length, groundingUrlsCount),
             communityInsightsUsed,
             ...(broadenedQuery ? { broadenedQuery } : {}),
           },
@@ -1661,6 +1677,24 @@ export async function searchTopRecipes(
         },
       };
     }
+  }
+
+  if (curatedRecipes.length > 0) {
+    return {
+      ok: true,
+      status: 200,
+      data: {
+        recipes: curatedRecipes,
+        ...(suggestedVariants.length > 0 ? { suggestedVariants } : {}),
+        searchMeta: {
+          mode,
+          strategy: usedTierStrategy,
+          sourcesConsulted: Math.max(sourcesConsulted, groundingUrlsCount),
+          communityInsightsUsed,
+          ...(broadenedQuery ? { broadenedQuery } : {}),
+        },
+      },
+    };
   }
 
   if (!geminiError) {

@@ -323,28 +323,9 @@ describe("searchTopRecipes", () => {
     expect(result.data?.recipes[0].sourceUrl).toBe("");
   });
 
-  it("executes Tier 1 Hybrid RAG (Web + Reddit + YouTube + JSON-LD extraction + Gemini curation with variants and imageUrl)", async () => {
-    const swasthiHtml = `
-      <html><head>
-      <script type="application/ld+json">
-      {
-        "@context": "https://schema.org",
-        "@type": "Recipe",
-        "name": "Hyderabadi Irani Chai",
-        "description": "Authentic slow-reduced milk and dum tea decoction.",
-        "image": "https://www.indianhealthyrecipes.com/wp-content/uploads/irani-chai.jpg",
-        "totalTime": "PT25M",
-        "recipeYield": "2 servings",
-        "recipeCuisine": "Indian",
-        "recipeCategory": "Drink",
-        "recipeIngredient": ["1.5 cups water", "2 tbsp loose black tea", "6 green cardamom pods", "1.5 cups whole milk"],
-        "recipeInstructions": [{"@type": "HowToStep", "text": "Simmer tea decoction under covered dum."}, {"@type": "HowToStep", "text": "Reduce whole milk separately and combine."}]
-      }
-      </script>
-      </head><body></body></html>
-    `;
-
+  it("executes Tier 1 Hybrid RAG (Web + Reddit + YouTube + compact evidence + Gemini curation without blocking HTML fetches)", async () => {
     const serperCalls: string[] = [];
+    const fetchedHtmlUrls: string[] = [];
     let capturedPrompt = "";
 
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -397,10 +378,8 @@ describe("searchTopRecipes", () => {
       }
 
       if (url.includes("indianhealthyrecipes.com/irani-chai")) {
-        return new Response(swasthiHtml, {
-          status: 200,
-          headers: { "Content-Type": "text/html" },
-        });
+        fetchedHtmlUrls.push(url);
+        return new Response("Unexpected HTML scrape", { status: 500 });
       }
 
       if (url.includes("generativelanguage.googleapis.com")) {
@@ -445,6 +424,20 @@ describe("searchTopRecipes", () => {
                             ingredients: [{ name: "Khoya (mawa)", amount: 2, unit: "tbsp" }],
                             instructions: ["Simmer milk with khoya and pour over black tea decoction."],
                           },
+                          {
+                            id: "3",
+                            title: "Chef Ranveer Brar Dum Irani Chai",
+                            source: "Ranveer Brar",
+                            sourceRef: "SRC-3",
+                            sourceUrl: "https://www.youtube.com/watch?v=irani123",
+                            description: "Spiced cream-top Irani chai using classic mawa reduction.",
+                            cuisine: "Desi",
+                            mealType: "Drink",
+                            cookingTime: 30,
+                            servings: 4,
+                            ingredients: [{ name: "Loose Assam tea", amount: 3, unit: "tbsp" }],
+                            instructions: ["Seal pot with foil and slow-brew decoction over gentle heat."],
+                          },
                         ],
                         suggestedVariants: [
                           "Hyderabadi Dum Chai (Khoya)",
@@ -474,21 +467,19 @@ describe("searchTopRecipes", () => {
     });
 
     expect(result.ok).toBe(true);
+    expect(fetchedHtmlUrls).toHaveLength(0);
     expect(serperCalls.some((q) => q.includes("site:reddit.com"))).toBe(true);
     expect(serperCalls.some((q) => q.includes("site:youtube.com"))).toBe(true);
     expect(capturedPrompt).toContain("<RETRIEVED_EVIDENCE>");
     expect(capturedPrompt).toContain("[SRC-1]");
     expect(capturedPrompt).toContain("r/IndianFood");
 
-    expect(result.data?.recipes).toHaveLength(2);
+    expect(result.data?.recipes).toHaveLength(3);
     expect(result.data?.recipes[0].originType).toBe("verified-web");
     expect(result.data?.recipes[0].cuisine).toBe("Desi");
     expect(result.data?.recipes[0].mealType).toBe("Drink");
     expect(result.data?.recipes[0].styleVariant).toBe("Hyderabadi Dum");
     expect(result.data?.recipes[0].whyChosen).toContain("dum");
-    expect(result.data?.recipes[0].imageUrl).toBe(
-      "https://www.indianhealthyrecipes.com/wp-content/uploads/irani-chai.jpg"
-    );
     expect(result.data?.recipes[0].rating).toBe(4.9);
 
     // Unverified hallucinated URL must not be kept or receive verified-web badge
@@ -499,6 +490,7 @@ describe("searchTopRecipes", () => {
       result.data?.recipes[0].sourceUrl
     );
     expect(result.data?.recipes[1].originType).toBe("editorial-curated");
+    expect(result.data?.recipes[2].originType).toBe("chef-video");
 
     expect(result.data?.suggestedVariants).toEqual([
       "Hyderabadi Dum Chai (Khoya)",
@@ -757,5 +749,280 @@ describe("searchTopRecipes", () => {
     // Generic source must not be attached to an unrelated Reddit/web link
     expect(result.data?.recipes[1].sourceUrl).toBe("");
     expect(result.data?.recipes[1].originType).toBe("editorial-curated");
+  });
+
+  it("calls gemini-3.5-flash-lite first and fails over immediately on 503 without sleeping", async () => {
+    const geminiModelsCalled: string[] = [];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("generativelanguage.googleapis.com")) {
+        const match = url.match(/models\/([^:]+):generateContent/);
+        const modelId = match ? match[1] : "unknown";
+        geminiModelsCalled.push(modelId);
+
+        if (geminiModelsCalled.length === 1) {
+          return new Response(
+            JSON.stringify({
+              error: {
+                code: 503,
+                message: "This model is currently experiencing high demand.",
+              },
+            }),
+            { status: 503, headers: { "Content-Type": "application/json" } }
+          );
+        }
+
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        recipes: makeRecipePayload("Brown Butter Chocolate Chip Cookies"),
+                        suggestedVariants: [],
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
+      return new Response("Not found", { status: 404 });
+    });
+
+    const startedAt = Date.now();
+    const result = await searchTopRecipes({
+      query: "brown butter cookies",
+      geminiApiKey: "test-key",
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+    const elapsedMs = Date.now() - startedAt;
+
+    expect(result.ok).toBe(true);
+    expect(result.data?.recipes).toHaveLength(1);
+    expect(geminiModelsCalled).toEqual(["gemini-3.5-flash-lite", "gemini-3.6-flash"]);
+    expect(elapsedMs).toBeLessThan(500);
+  });
+
+  it("preserves distinct recipes when Gemini reuses the same sourceRef within a batch", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("google.serper.dev/search")) {
+        const body = JSON.parse(String(init?.body || "{}"));
+        const q = String(body.q || "");
+        if (q.includes("site:youtube.com")) {
+          return new Response(
+            JSON.stringify({
+              organic: [
+                {
+                  title: "Brown Butter Cookies | Chef Demo",
+                  link: "https://www.youtube.com/watch?v=bbcookies1",
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            organic: [
+              {
+                title: "Brown Butter Cookies - Sally's Baking Addiction",
+                link: "https://sallysbakingaddiction.com/brown-butter-cookies/",
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
+      if (url.includes("generativelanguage.googleapis.com")) {
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        recipes: [
+                          {
+                            ...makeRecipePayload("Chewy Brown Butter Cookies")[0],
+                            id: "1",
+                            source: "Sally's Baking Addiction",
+                            sourceRef: "SRC-1",
+                            sourceUrl: "https://sallysbakingaddiction.com/brown-butter-cookies/",
+                          },
+                          {
+                            ...makeRecipePayload("Crispy Toffee Brown Butter Cookies")[0],
+                            id: "2",
+                            source: "Sally's Baking Addiction",
+                            sourceRef: "SRC-1",
+                            sourceUrl: "https://sallysbakingaddiction.com/brown-butter-cookies/",
+                          },
+                          {
+                            ...makeRecipePayload("Espresso Brown Butter Cookies")[0],
+                            id: "3",
+                            source: "Chef Demo",
+                            sourceRef: "SRC-2",
+                            sourceUrl: "https://www.youtube.com/watch?v=bbcookies1",
+                          },
+                        ],
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
+      return new Response("Not found", { status: 404 });
+    });
+
+    const result = await searchTopRecipes({
+      query: "brown butter cookies",
+      geminiApiKey: "test-key",
+      serperApiKey: "serper-key",
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.data?.recipes).toHaveLength(3);
+    expect(result.data?.recipes[0].sourceUrl).toBe(
+      "https://sallysbakingaddiction.com/brown-butter-cookies/"
+    );
+    expect(result.data?.recipes[0].originType).toBe("verified-web");
+
+    // Duplicate sourceRef/URL within the batch keeps the distinct recipe cleanly as editorial-curated
+    expect(result.data?.recipes[1].title).toBe("Crispy Toffee Brown Butter Cookies");
+    expect(result.data?.recipes[1].sourceUrl).toBe("");
+    expect(result.data?.recipes[1].originType).toBe("editorial-curated");
+  });
+
+  it("tops up under-filled Gemini results with Tier 3 open blogs while skipping paywalled domains", async () => {
+    const scrapedUrls: string[] = [];
+    const buildRecipeHtml = (name: string) => `
+      <html><head>
+      <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "Recipe",
+        "name": "${name}",
+        "totalTime": "PT25M",
+        "recipeYield": "12 servings",
+        "recipeIngredient": ["1 cup unsalted butter", "2 cups flour"],
+        "recipeInstructions": ["Brown the butter and bake until golden."]
+      }
+      </script>
+      </head><body></body></html>
+    `;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("google.serper.dev/search")) {
+        return new Response(
+          JSON.stringify({
+            organic: [
+              {
+                title: "Brown Butter Cookies - NYT Cooking",
+                link: "https://cooking.nytimes.com/recipes/101-brown-butter-cookies",
+              },
+              {
+                title: "BA's Best Brown Butter Cookies - Bon Appetit",
+                link: "https://www.bonappetit.com/recipe/brown-butter-cookies",
+              },
+              {
+                title: "Brown Butter Cookies - Sally's Baking Addiction",
+                link: "https://sallysbakingaddiction.com/brown-butter-cookies/",
+              },
+              {
+                title: "Brown Butter Chocolate Chip Cookies - RecipeTin Eats",
+                link: "https://www.recipetineats.com/brown-butter-cookies/",
+              },
+              {
+                title: "Soft Brown Butter Cookies - Handle the Heat",
+                link: "https://handletheheat.com/brown-butter-cookies/",
+              },
+              {
+                title: "The Best Brown Butter Cookies - Broma Bakery",
+                link: "https://bromabakery.com/brown-butter-cookies/",
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
+      if (url.includes("generativelanguage.googleapis.com")) {
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        recipes: [
+                          {
+                            ...makeRecipePayload("Classic Salted Brown Butter Cookie")[0],
+                            source: "Curated Kitchen",
+                            sourceUrl: "",
+                          },
+                        ],
+                        suggestedVariants: ["Salted Brown Butter"],
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
+      if (url.startsWith("https://")) {
+        scrapedUrls.push(url);
+        if (url.includes("sallysbakingaddiction.com")) {
+          return new Response(buildRecipeHtml("Sally's Brown Butter Cookies"), { status: 200 });
+        }
+        if (url.includes("recipetineats.com")) {
+          return new Response(buildRecipeHtml("RecipeTin Brown Butter Cookies"), { status: 200 });
+        }
+        if (url.includes("handletheheat.com")) {
+          return new Response(buildRecipeHtml("Handle the Heat Brown Butter Cookies"), { status: 200 });
+        }
+        if (url.includes("bromabakery.com")) {
+          return new Response(buildRecipeHtml("Broma Bakery Brown Butter Cookies"), { status: 200 });
+        }
+      }
+
+      return new Response("Not found", { status: 404 });
+    });
+
+    const result = await searchTopRecipes({
+      query: "brown butter cookies",
+      geminiApiKey: "test-key",
+      serperApiKey: "serper-key",
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.data?.recipes).toHaveLength(5);
+    expect(scrapedUrls.some((u) => u.includes("cooking.nytimes.com"))).toBe(false);
+    expect(scrapedUrls.some((u) => u.includes("bonappetit.com"))).toBe(false);
+    expect(scrapedUrls).toHaveLength(4);
+    expect(result.data?.recipes.map((r) => r.title)).toContain("Classic Salted Brown Butter Cookie");
+    expect(result.data?.recipes.map((r) => r.title)).toContain("Sally's Brown Butter Cookies");
   });
 });
