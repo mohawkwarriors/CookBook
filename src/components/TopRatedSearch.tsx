@@ -327,7 +327,7 @@ export default function TopRatedSearch({
 
       const promise = (async (): Promise<TopRatedRecipe> => {
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 14_000);
+        const timer = setTimeout(() => controller.abort(), 25_000);
         try {
           const res = await fetch("/api/fetch-recipe-details", {
             method: "POST",
@@ -377,6 +377,11 @@ export default function TopRatedSearch({
               : {}),
             ...(typeof details.imageUrl === "string" && details.imageUrl.trim()
               ? { imageUrl: details.imageUrl.trim() }
+              : {}),
+            ...(details.detailSource === "web-extracted" ||
+            details.detailSource === "page-extracted" ||
+            details.detailSource === "gemini-curated"
+              ? { detailSource: details.detailSource }
               : {}),
           };
 

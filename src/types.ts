@@ -37,6 +37,11 @@ export type RecipeOriginType =
   | "chef-video"
   | "editorial-curated";
 
+export type RecipeDetailSource =
+  | "web-extracted"
+  | "page-extracted"
+  | "gemini-curated";
+
 export interface TopRatedRecipe extends Recipe {
   source?: string;
   rating?: number | string;
@@ -45,6 +50,7 @@ export interface TopRatedRecipe extends Recipe {
   whyChosen?: string;
   styleVariant?: string;
   originType?: RecipeOriginType;
+  detailSource?: RecipeDetailSource;
 }
 
 export interface RecipeSearchMeta {

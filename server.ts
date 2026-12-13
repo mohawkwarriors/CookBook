@@ -57,6 +57,7 @@ app.post("/api/parse-url", async (req, res) => {
     const result = await parseRecipeFromUrl({
       url: rawUrl,
       geminiApiKey: process.env.GEMINI_API_KEY,
+      geminiModel: process.env.GEMINI_MODEL,
     });
 
     if (!result.ok) {
@@ -82,6 +83,7 @@ app.post("/api/generate-recipe", async (req, res) => {
   const result = await generateRecipeFromPreferences({
     preferences: req.body?.preferences,
     geminiApiKey: process.env.GEMINI_API_KEY,
+    geminiModel: process.env.GEMINI_MODEL,
   });
   if (!result.ok) {
     res.status(result.status).json({ error: result.error });
@@ -119,6 +121,7 @@ app.post("/api/search-top-recipes", async (req, res) => {
     excludeTitles,
     excludeUrls,
     geminiApiKey: process.env.GEMINI_API_KEY,
+    geminiModel: process.env.GEMINI_MODEL,
     serperApiKey: process.env.SERPER_API_KEY,
     braveApiKey: process.env.BRAVE_SEARCH_API_KEY,
   });
@@ -154,6 +157,9 @@ app.post("/api/fetch-recipe-details", async (req, res) => {
     keyTechnique: typeof body?.keyTechnique === "string" ? body.keyTechnique : undefined,
     styleVariant: typeof body?.styleVariant === "string" ? body.styleVariant : undefined,
     geminiApiKey: process.env.GEMINI_API_KEY,
+    geminiModel: process.env.GEMINI_MODEL,
+    serperApiKey: process.env.SERPER_API_KEY,
+    braveApiKey: process.env.BRAVE_SEARCH_API_KEY,
   });
   if (!result.ok) {
     res.status(result.status).json({ error: result.error });

@@ -18,7 +18,7 @@ import {
   MessageSquare,
   PlayCircle,
 } from "lucide-react";
-import { RecipeOriginType, TopRatedRecipe } from "../types";
+import { RecipeDetailSource, RecipeOriginType, TopRatedRecipe } from "../types";
 import { formatTime, getMealTypeColor } from "../lib/utils";
 
 interface Props {
@@ -65,6 +65,33 @@ function getOriginBadge(originType?: RecipeOriginType) {
   }
 }
 
+function getDetailSourceBadge(detailSource?: RecipeDetailSource) {
+  switch (detailSource) {
+    case "web-extracted":
+      return {
+        label: "Verified from Source",
+        Icon: ShieldCheck,
+        className:
+          "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/30",
+      };
+    case "page-extracted":
+      return {
+        label: "Extracted from Page",
+        Icon: ShieldCheck,
+        className: "bg-secondary text-foreground border-border",
+      };
+    case "gemini-curated":
+      return {
+        label: "AI-Adapted Recipe",
+        Icon: Lightbulb,
+        className:
+          "bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/30",
+      };
+    default:
+      return null;
+  }
+}
+
 const TopRatedSearchCard: React.FC<Props> = ({
   recipe,
   index,
@@ -81,6 +108,7 @@ const TopRatedSearchCard: React.FC<Props> = ({
 }) => {
   const sourceHref = getSafeSourceHref(recipe);
   const originBadge = getOriginBadge(recipe.originType);
+  const detailBadge = getDetailSourceBadge(recipe.detailSource);
   const hasDetails =
     (recipe.ingredients?.length || 0) > 0 && (recipe.instructions?.length || 0) > 0;
   const numericRating =
@@ -222,19 +250,19 @@ const TopRatedSearchCard: React.FC<Props> = ({
           <Globe className="w-3.5 h-3.5" />
           {recipe.cuisine}
         </span>
-        {recipe.cookingTime && (
+        {typeof recipe.cookingTime === "number" && recipe.cookingTime > 0 && (
           <span className="inline-flex items-center gap-1.5 tabular-nums">
             <Clock className="w-3.5 h-3.5" />
             {formatTime(recipe.cookingTime)}
           </span>
         )}
-        {recipe.servings && (
+        {typeof recipe.servings === "number" && recipe.servings > 0 && (
           <span className="inline-flex items-center gap-1.5 tabular-nums">
             <Users className="w-3.5 h-3.5" />
             {recipe.servings} servings
           </span>
         )}
-        {recipe.nutrition?.calories && (
+        {typeof recipe.nutrition?.calories === "number" && recipe.nutrition.calories > 0 && (
           <span className="inline-flex items-center gap-1 tabular-nums">
             <Flame className="w-3.5 h-3.5" />
             {recipe.nutrition.calories} kcal
@@ -381,42 +409,54 @@ const TopRatedSearchCard: React.FC<Props> = ({
               )}
             </div>
           ) : (
-            <div className="mt-3 pt-3 border-t border-border/70 grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-              <div className="bg-secondary/50 p-3.5 rounded-xl border border-border/60">
-                <div className="flex items-center gap-1.5 font-semibold text-foreground mb-2 pb-1.5 border-b border-border/60">
-                  <Utensils className="w-3.5 h-3.5 text-muted-foreground" />
-                  <span>Ingredients</span>
+            <div className="mt-3 pt-3 border-t border-border/70 space-y-2.5 text-xs">
+              {detailBadge && (
+                <div className="flex items-center justify-between gap-2">
+                  <span
+                    className={`inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-0.5 rounded-full border ${detailBadge.className}`}
+                  >
+                    <detailBadge.Icon className="w-3 h-3 shrink-0" />
+                    <span>{detailBadge.label}</span>
+                  </span>
                 </div>
-                <ul className="divide-y divide-border/50">
-                  {recipe.ingredients?.map((ing, i) => (
-                    <li key={i} className="flex items-baseline justify-between py-1.5 gap-2">
-                      <span className="text-foreground">{ing.name}</span>
-                      {(ing.amount || ing.unit) && (
-                        <span className="font-mono text-muted-foreground shrink-0 tabular-nums">
-                          {ing.amount ? `${ing.amount} ` : ""}
-                          {ing.unit || ""}
-                        </span>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              </div>
+              )}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="bg-secondary/50 p-3.5 rounded-xl border border-border/60">
+                  <div className="flex items-center gap-1.5 font-semibold text-foreground mb-2 pb-1.5 border-b border-border/60">
+                    <Utensils className="w-3.5 h-3.5 text-muted-foreground" />
+                    <span>Ingredients</span>
+                  </div>
+                  <ul className="divide-y divide-border/50">
+                    {recipe.ingredients?.map((ing, i) => (
+                      <li key={i} className="flex items-baseline justify-between py-1.5 gap-2">
+                        <span className="text-foreground">{ing.name}</span>
+                        {(ing.amount || ing.unit) && (
+                          <span className="font-mono text-muted-foreground shrink-0 tabular-nums">
+                            {ing.amount ? `${ing.amount} ` : ""}
+                            {ing.unit || ""}
+                          </span>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
 
-              <div className="bg-secondary/50 p-3.5 rounded-xl border border-border/60">
-                <div className="flex items-center gap-1.5 font-semibold text-foreground mb-2 pb-1.5 border-b border-border/60">
-                  <BookOpen className="w-3.5 h-3.5 text-muted-foreground" />
-                  <span>Method</span>
+                <div className="bg-secondary/50 p-3.5 rounded-xl border border-border/60">
+                  <div className="flex items-center gap-1.5 font-semibold text-foreground mb-2 pb-1.5 border-b border-border/60">
+                    <BookOpen className="w-3.5 h-3.5 text-muted-foreground" />
+                    <span>Method</span>
+                  </div>
+                  <ol className="space-y-2">
+                    {recipe.instructions?.map((step, i) => (
+                      <li key={i} className="flex items-start gap-2.5 leading-relaxed text-muted-foreground">
+                        <span className="w-5 h-5 rounded-full bg-foreground text-background font-semibold text-[10px] flex items-center justify-center shrink-0 mt-0.5 tabular-nums">
+                          {i + 1}
+                        </span>
+                        <span className="flex-1 text-foreground/90">{step}</span>
+                      </li>
+                    ))}
+                  </ol>
                 </div>
-                <ol className="space-y-2">
-                  {recipe.instructions?.map((step, i) => (
-                    <li key={i} className="flex items-start gap-2.5 leading-relaxed text-muted-foreground">
-                      <span className="w-5 h-5 rounded-full bg-foreground text-background font-semibold text-[10px] flex items-center justify-center shrink-0 mt-0.5 tabular-nums">
-                        {i + 1}
-                      </span>
-                      <span className="flex-1 text-foreground/90">{step}</span>
-                    </li>
-                  ))}
-                </ol>
               </div>
             </div>
           )

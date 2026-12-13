@@ -19,23 +19,26 @@ export interface WebSearchQuerySpec {
 }
 
 export const TRUSTED_CULINARY_SOURCES: Record<string, string> = {
-  // Editorial & Culinary Science
+  // Editorial & Culinary Science (open access)
   "seriouseats.com": "Serious Eats",
-  "cooking.nytimes.com": "NYT Cooking",
-  "nytimes.com": "NYT Cooking",
-  "americastestkitchen.com": "America's Test Kitchen",
-  "cooksillustrated.com": "Cook's Illustrated",
-  "bonappetit.com": "Bon Appétit",
   "cookwell.com": "Cook Well",
   "gugafoods.com": "Guga Foods",
   "sousvideeverything.com": "Guga Foods",
   "joshuaweissman.com": "Joshua Weissman",
   "altonbrown.com": "Alton Brown",
   "gordonramsay.com": "Gordon Ramsay",
-  "epicurious.com": "Epicurious",
   "food52.com": "Food52",
   "kingarthurbaking.com": "King Arthur Baking",
   "sallysbakingaddiction.com": "Sally's Baking Addiction",
+  "bromabakery.com": "Broma Bakery",
+  "handletheheat.com": "Handle the Heat",
+  "preppykitchen.com": "Preppy Kitchen",
+  "sugarspunrun.com": "Sugar Spun Run",
+  "tastesbetterfromscratch.com": "Tastes Better From Scratch",
+  "natashaskitchen.com": "Natasha's Kitchen",
+  "spendwithpennies.com": "Spend With Pennies",
+  "cafedelites.com": "Cafe Delites",
+  "damndelicious.net": "Damn Delicious",
   "smittenkitchen.com": "Smitten Kitchen",
   "recipetineats.com": "RecipeTin Eats",
   "simplyrecipes.com": "Simply Recipes",
@@ -44,7 +47,6 @@ export const TRUSTED_CULINARY_SOURCES: Record<string, string> = {
   "foodandwine.com": "Food & Wine",
   "ottolenghi.co.uk": "Ottolenghi",
   "nigella.com": "Nigella Lawson",
-  "mob.co.uk": "Mob",
   "thekitchn.com": "The Kitchn",
   "allrecipes.com": "Allrecipes",
   "foodnetwork.com": "Food Network",
@@ -171,14 +173,30 @@ const NON_SCRAPEABLE_DOMAINS = [
   "quora.com",
 ];
 
-const PAYWALLED_OR_BOT_BLOCKED_DOMAINS = [
+const PAYWALLED_RECIPE_DOMAINS = [
   "nytimes.com",
   "cooking.nytimes.com",
   "americastestkitchen.com",
   "cooksillustrated.com",
+  "cookscountry.com",
   "bonappetit.com",
-  "seriouseats.com",
   "epicurious.com",
+  "177milkstreet.com",
+  "milkstreet.com",
+  "mob.co.uk",
+  "washingtonpost.com",
+  "wsj.com",
+  "ft.com",
+  "newyorker.com",
+  "telegraph.co.uk",
+  "thetimes.co.uk",
+  "latimes.com",
+  "sfchronicle.com",
+  "masterclass.com",
+];
+
+const BOT_SENSITIVE_OPEN_DOMAINS = [
+  "seriouseats.com",
   "foodandwine.com",
   "foodnetwork.com",
   "food52.com",
@@ -350,10 +368,32 @@ export function buildWebSearchQueries(
   ];
 }
 
+export function isPaywalledRecipeUrl(rawUrl: string): boolean {
+  const host = getHostname(rawUrl);
+  if (!host) return false;
+
+  for (const domain of PAYWALLED_RECIPE_DOMAINS) {
+    if (matchesDomain(host, domain)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+export function isPaywalledSourceName(source?: string): boolean {
+  const trimmed = (source || "").trim();
+  if (!trimmed) return false;
+  return /\b(?:nyt\s+cooking|new\s+york\s+times|america'?s\s+test\s+kitchen|cook'?s\s+illustrated|cook'?s\s+country|bon\s+app[eé]tit|epicurious|milk\s+street|washington\s+post|wall\s+street\s+journal|masterclass)\b/i.test(
+    trimmed
+  );
+}
+
 export function isScrapeableRecipeUrl(rawUrl: string): boolean {
   const specific = normalizeSpecificHttpUrl(rawUrl);
   if (!specific) return false;
   if (isJamieOliverContent(specific)) return false;
+  if (isPaywalledRecipeUrl(specific)) return false;
 
   const lower = specific.toLowerCase();
   if (lower.endsWith(".pdf") || lower.includes(".pdf?")) return false;
@@ -374,10 +414,11 @@ export function isScrapeableRecipeUrl(rawUrl: string): boolean {
 
 export function isFastScrapeableRecipeUrl(rawUrl: string): boolean {
   if (!isScrapeableRecipeUrl(rawUrl)) return false;
+  if (isPaywalledRecipeUrl(rawUrl)) return false;
   const host = getHostname(rawUrl);
   if (!host) return false;
 
-  for (const domain of PAYWALLED_OR_BOT_BLOCKED_DOMAINS) {
+  for (const domain of BOT_SENSITIVE_OPEN_DOMAINS) {
     if (matchesDomain(host, domain)) {
       return false;
     }
@@ -404,6 +445,9 @@ export function scoreWebCandidate(
   if (isJamieOliverContent(`${candidate.url} ${candidate.title} ${candidate.snippet}`)) {
     return -1000;
   }
+  if (isPaywalledRecipeUrl(candidate.url)) {
+    return -1000;
+  }
 
   let score = 0;
   const host = getHostname(candidate.url);
@@ -418,6 +462,10 @@ export function scoreWebCandidate(
 
   if (host && isTrustedCulinaryDomain(candidate.url)) {
     score += 40;
+  }
+
+  if (candidate.bucket === "web" && isFastScrapeableRecipeUrl(candidate.url)) {
+    score += 15;
   }
 
   if (typeof candidate.rating === "number" && candidate.rating >= 4.5) {
@@ -542,6 +590,7 @@ export async function searchWebResults(options: {
   const filterCandidates = (rawList: WebSearchCandidate[]): WebSearchCandidate[] =>
     rawList.filter((item) => {
       if (!normalizeSpecificHttpUrl(item.url)) return false;
+      if (isPaywalledRecipeUrl(item.url)) return false;
       if (isJamieOliverContent(`${item.url} ${item.title} ${item.snippet}`)) return false;
       return true;
     });
@@ -815,4 +864,40 @@ export function isCleanExtractedImageUrl(raw?: string): boolean {
   }
 
   return true;
+}
+
+export function extractYouTubeThumbnailUrl(rawUrl: string): string {
+  const trimmed = (rawUrl || "").trim();
+  if (!trimmed) return "";
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return "";
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return "";
+  }
+
+  const host = parsed.hostname.replace(/^www\./i, "").toLowerCase();
+  let videoId = "";
+
+  if (matchesDomain(host, "youtu.be")) {
+    videoId = parsed.pathname.replace(/^\/+/, "").split("/")[0] || "";
+  } else if (matchesDomain(host, "youtube.com")) {
+    const queryV = parsed.searchParams.get("v");
+    if (queryV) {
+      videoId = queryV.trim();
+    } else {
+      const pathMatch = parsed.pathname.match(/\/(?:shorts|embed)\/([A-Za-z0-9_-]{11})(?:[/?#]|$)/);
+      if (pathMatch?.[1]) {
+        videoId = pathMatch[1];
+      }
+    }
+  }
+
+  return /^[A-Za-z0-9_-]{11}$/.test(videoId)
+    ? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`
+    : "";
 }

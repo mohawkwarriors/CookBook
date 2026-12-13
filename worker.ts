@@ -13,6 +13,11 @@ interface WorkerEnv {
   SERPER_API_KEY?: string;
   BRAVE_SEARCH_API_KEY?: string;
   GEMINI_API_KEY?: string;
+  GEMINI_MODEL?: string;
+}
+
+interface WorkerExecutionContext {
+  waitUntil?(promise: Promise<unknown>): void;
 }
 
 function buildServerTimingHeader(timings?: {
@@ -33,7 +38,11 @@ function buildServerTimingHeader(timings?: {
 }
 
 export default {
-  async fetch(request: Request, env: WorkerEnv): Promise<Response> {
+  async fetch(
+    request: Request,
+    env: WorkerEnv,
+    ctx?: WorkerExecutionContext
+  ): Promise<Response> {
     const url = new URL(request.url);
     const normalizedPath = url.pathname.replace(/\/+$/, "");
 
@@ -78,6 +87,7 @@ export default {
         const result = await parseRecipeFromUrl({
           url: rawUrl,
           geminiApiKey: env.GEMINI_API_KEY,
+          geminiModel: env.GEMINI_MODEL,
         });
 
         if (!result.ok) {
@@ -126,6 +136,7 @@ export default {
       const result = await generateRecipeFromPreferences({
         preferences: body?.preferences,
         geminiApiKey: env.GEMINI_API_KEY,
+        geminiModel: env.GEMINI_MODEL,
       });
 
       return Response.json(result.ok ? result.data : { error: result.error }, {
@@ -170,6 +181,8 @@ export default {
         );
       }
 
+      const cleanQuery = typeof body?.query === "string" ? body.query.trim() : "";
+      const offset = typeof body?.offset === "number" ? body.offset : 0;
       const rawMode = body?.mode;
       const mode =
         rawMode === "authentic" || rawMode === "quick" || rawMode === "community"
@@ -190,13 +203,48 @@ export default {
             .slice(0, 30)
         : undefined;
 
+      const isCacheableInitialSearch =
+        cleanQuery.length > 0 &&
+        offset === 0 &&
+        (!excludeTitles || excludeTitles.length === 0) &&
+        (!excludeUrls || excludeUrls.length === 0);
+
+      let edgeCache: any;
+      let edgeCacheKey: Request | null = null;
+      if (isCacheableInitialSearch) {
+        try {
+          edgeCache = typeof caches !== "undefined" ? (caches as any).default : undefined;
+          if (edgeCache) {
+            const normalizedQuery = cleanQuery.toLowerCase().replace(/\s+/g, " ").trim();
+            edgeCacheKey = new Request(
+              `https://cache.cookbook.internal/api/search-top-recipes?v=2&mode=${encodeURIComponent(
+                mode
+              )}&q=${encodeURIComponent(normalizedQuery)}`,
+              { method: "GET" }
+            );
+            const cachedHit: Response | undefined = await edgeCache.match(edgeCacheKey);
+            if (cachedHit) {
+              const hitHeaders = new Headers(cachedHit.headers);
+              hitHeaders.set("X-Search-Cache", "HIT");
+              return new Response(cachedHit.body, {
+                status: cachedHit.status,
+                headers: hitHeaders,
+              });
+            }
+          }
+        } catch {
+          // Non-fatal: proceed directly to live search if Edge Cache is unavailable
+        }
+      }
+
       const result = await searchTopRecipes({
-        query: typeof body?.query === "string" ? body.query : "",
-        offset: typeof body?.offset === "number" ? body.offset : 0,
+        query: cleanQuery,
+        offset,
         mode,
         excludeTitles,
         excludeUrls,
         geminiApiKey: env.GEMINI_API_KEY,
+        geminiModel: env.GEMINI_MODEL,
         serperApiKey: env.SERPER_API_KEY,
         braveApiKey: env.BRAVE_SEARCH_API_KEY,
       });
@@ -206,13 +254,44 @@ export default {
         : "";
       const responseHeaders: Record<string, string> = {
         "Cache-Control": "no-store",
+        "X-Search-Cache": "MISS",
         ...(serverTiming ? { "Server-Timing": serverTiming } : {}),
       };
 
-      return Response.json(result.ok ? result.data : { error: result.error }, {
+      const jsonResponse = Response.json(result.ok ? result.data : { error: result.error }, {
         status: result.status,
         headers: responseHeaders,
       });
+
+      if (
+        isCacheableInitialSearch &&
+        edgeCache &&
+        edgeCacheKey &&
+        result.ok &&
+        result.data &&
+        Array.isArray(result.data.recipes) &&
+        result.data.recipes.length > 0
+      ) {
+        try {
+          const cacheableResponse = Response.json(result.data, {
+            status: 200,
+            headers: {
+              "Cache-Control": "public, max-age=1800",
+              ...(serverTiming ? { "Server-Timing": serverTiming } : {}),
+            },
+          });
+          const putPromise = edgeCache.put(edgeCacheKey, cacheableResponse);
+          if (ctx?.waitUntil) {
+            ctx.waitUntil(putPromise);
+          } else {
+            await putPromise;
+          }
+        } catch {
+          // Ignore edge cache write failures cleanly
+        }
+      }
+
+      return jsonResponse;
     }
 
     if (normalizedPath === "/api/fetch-recipe-details") {
@@ -251,6 +330,9 @@ export default {
         keyTechnique: typeof body?.keyTechnique === "string" ? body.keyTechnique : undefined,
         styleVariant: typeof body?.styleVariant === "string" ? body.styleVariant : undefined,
         geminiApiKey: env.GEMINI_API_KEY,
+        geminiModel: env.GEMINI_MODEL,
+        serperApiKey: env.SERPER_API_KEY,
+        braveApiKey: env.BRAVE_SEARCH_API_KEY,
       });
 
       return Response.json(result.ok ? result.data : { error: result.error }, {

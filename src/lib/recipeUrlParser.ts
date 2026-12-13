@@ -1,9 +1,16 @@
 import type { Ingredient, Recipe } from "../types";
 import { stripWebsiteSourceNotes } from "./recipeNotes";
+import {
+  buildGeminiModelChain,
+  discoverLiveGeminiModels,
+  GeminiModelSpec,
+  isModelUnavailableError,
+} from "./geminiModels";
 
 export interface ParseRecipeUrlOptions {
   url: string;
   geminiApiKey?: string;
+  geminiModel?: string;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
   maxRedirects?: number;
@@ -27,7 +34,8 @@ export interface ParseRecipeUrlResult {
   ok: boolean;
   status: number;
   recipe?: ParsedRecipeData;
-  method?: "json-ld" | "microdata" | "gemini";
+  method?: "json-ld" | "microdata" | "dom-recipe-card" | "gemini";
+  extractedImageUrl?: string;
   error?: string;
 }
 
@@ -1577,10 +1585,421 @@ function extractFromMicrodata(html: string, pageUrl: string): ParsedRecipeData |
   });
 }
 
+export function validateRecipeCompleteness(recipe: {
+  ingredients: Array<{ name: string; amount?: number; unit?: string }>;
+  instructions: string[];
+}): { ok: boolean; missingIngredients: string[]; reason?: string } {
+  const validIngredients = Array.isArray(recipe?.ingredients)
+    ? recipe.ingredients.filter((i) => i && typeof i.name === "string" && i.name.trim().length > 0)
+    : [];
+  const validSteps = Array.isArray(recipe?.instructions)
+    ? recipe.instructions.map((s) => (typeof s === "string" ? s.trim() : "")).filter(Boolean)
+    : [];
+
+  if (validIngredients.length === 0 || validSteps.length === 0) {
+    return {
+      ok: false,
+      missingIngredients: [],
+      reason: "Recipe is missing ingredients or instructions.",
+    };
+  }
+
+  if (
+    validIngredients.some((ing) =>
+      /^(?:main ingredient|ingredient|ingredients?)$/i.test(ing.name.trim())
+    )
+  ) {
+    return {
+      ok: false,
+      missingIngredients: [],
+      reason: "Recipe contains placeholder ingredient entries.",
+    };
+  }
+
+  if (validSteps.some((step) => /^follow chef instructions\.?$/i.test(step))) {
+    return {
+      ok: false,
+      missingIngredients: [],
+      reason: "Recipe contains placeholder instruction entries.",
+    };
+  }
+
+  if (validSteps.length >= 3 && validIngredients.length < 3) {
+    return {
+      ok: false,
+      missingIngredients: [],
+      reason: "Multi-step recipe returned too few ingredients.",
+    };
+  }
+
+  const ingredientNames = validIngredients.map((i) => i.name.trim().toLowerCase());
+  const allStepsText = validSteps.join("\n");
+  const stepsWithoutDusting = allStepsText.replace(
+    /\bflour\s+(?:the\s+|your\s+|a\s+)?(?:surface|counter|countertop|board|pan|tin|sheet|work\s+surface|hands)\b/gi,
+    " "
+  );
+  const stepsWithoutGreasing = allStepsText.replace(
+    /\bbutter\s+(?:the\s+|your\s+|a\s+)?(?:pan|dish|tin|baking|skillet|mold|sides)\b/gi,
+    " "
+  );
+
+  const criticalChecks: Array<{
+    label: string;
+    stepRe: RegExp;
+    stepSource?: string;
+    ingCheck: (name: string) => boolean;
+  }> = [
+    {
+      label: "granulated/white sugar",
+      stepRe: /\b(?:granulated|white|caster)\s+sugar\b/i,
+      ingCheck: (n) =>
+        /\bsugar\b/i.test(n) &&
+        !(
+          /\b(?:brown|powdered|confectioners'?|icing)\s+sugar\b/i.test(n) &&
+          !/\b(?:white|granulated|caster|cane|superfine)\b/i.test(n)
+        ),
+    },
+    {
+      label: "brown sugar",
+      stepRe: /\bbrown\s+sugar\b/i,
+      ingCheck: (n) => /\b(?:brown\s+sugar|muscovado)\b/i.test(n),
+    },
+    {
+      label: "egg yolk",
+      stepRe: /\begg\s+yolks?\b/i,
+      ingCheck: (n) => /\b(?:egg\s+yolks?|yolks?|eggs?)\b/i.test(n),
+    },
+    {
+      label: "eggs",
+      stepRe:
+        /\b(?:add|beat|whisk|mix|stir|fold|incorporate|crack|combine)[^.;\n]{0,60}\beggs?\b(?!\s*(?:wash|noodles?|plant|roll)|-)|\b(?:the|an?)\s+eggs?\b(?!\s*(?:wash|noodles?|plant|roll)|-)/i,
+      ingCheck: (n) => /\b(?:eggs?|yolks?|egg\s+whites?)\b/i.test(n),
+    },
+    {
+      label: "baking soda",
+      stepRe: /\bbaking\s+soda\b/i,
+      ingCheck: (n) =>
+        /\b(?:baking\s+soda|bicarbonate\s+of\s+soda|sodium\s+bicarbonate)\b/i.test(n),
+    },
+    {
+      label: "baking powder",
+      stepRe: /\bbaking\s+powder\b/i,
+      ingCheck: (n) => /\bbaking\s+powder\b/i.test(n),
+    },
+    {
+      label: "vanilla",
+      stepRe: /\bvanilla(?:\s+extract|\s+bean|\s+paste)?\b/i,
+      ingCheck: (n) => /\bvanilla\b/i.test(n),
+    },
+    {
+      label: "yeast",
+      stepRe: /\b(?:active\s+dry\s+|instant\s+|fresh\s+)?yeast\b/i,
+      ingCheck: (n) => /\byeast\b/i.test(n),
+    },
+    {
+      label: "flour",
+      stepRe: /\b(?:all-purpose\s+|bread\s+|cake\s+|whole\s+wheat\s+|pastry\s+)?flour\b/i,
+      stepSource: stepsWithoutDusting,
+      ingCheck: (n) => /\bflour\b/i.test(n),
+    },
+    {
+      label: "butter",
+      stepRe:
+        /\b(?:unsalted\s+|salted\s+|melted\s+|browned?\s+|softened\s+|cold\s+)?butter\b(?!milk|scotch|nut)/i,
+      stepSource: stepsWithoutGreasing,
+      ingCheck: (n) => /\b(?:butter|ghee)\b/i.test(n),
+    },
+    {
+      label: "cocoa powder",
+      stepRe: /\bcocoa\s+powder\b/i,
+      ingCheck: (n) => /\bcocoa\b/i.test(n),
+    },
+    {
+      label: "chocolate",
+      stepRe: /\bchocolate(?:\s+chips?|\s+chunks?|\s+bars?)?\b/i,
+      ingCheck: (n) => /\b(?:chocolate|cacao)\b/i.test(n),
+    },
+    {
+      label: "salt",
+      stepRe:
+        /\b(?:add|whisk\s+in|mix\s+in|fold\s+in|stir\s+in|combine|sift)[^.;\n]{0,50}\b(?:kosher\s+|sea\s+|flaky\s+|fine\s+|table\s+)?salt\b(?!ed)/i,
+      ingCheck: (n) => /\bsalt\b/i.test(n),
+    },
+  ];
+
+  const missingCritical: string[] = [];
+  for (const check of criticalChecks) {
+    const textToScan = check.stepSource ?? allStepsText;
+    if (check.stepRe.test(textToScan) && !ingredientNames.some(check.ingCheck)) {
+      missingCritical.push(check.label);
+    }
+  }
+
+  const secondaryStaples: Array<{
+    label: string;
+    stepRe: RegExp;
+    ingRe: RegExp;
+  }> = [
+    { label: "cornstarch", stepRe: /\bcornstarch\b/i, ingRe: /\bcornstarch|corn\s+starch|cornflour\b/i },
+    { label: "cinnamon", stepRe: /\bcinnamon\b/i, ingRe: /\bcinnamon\b/i },
+    { label: "cardamom", stepRe: /\bcardamom\b/i, ingRe: /\bcardamom\b/i },
+    { label: "garlic", stepRe: /\bgarlic\b/i, ingRe: /\bgarlic\b/i },
+    { label: "ginger", stepRe: /\bginger\b(?!\s+beer)/i, ingRe: /\bginger\b/i },
+    { label: "soy sauce", stepRe: /\bsoy\s+sauce\b/i, ingRe: /\b(?:soy\s+sauce|tamari|shoyu)\b/i },
+    { label: "lemon juice", stepRe: /\blemon\s+juice\b/i, ingRe: /\blemon\b/i },
+    { label: "lime juice", stepRe: /\blime\s+juice\b/i, ingRe: /\blime\b/i },
+    {
+      label: "heavy cream",
+      stepRe: /\bheavy(?:\s+whipping)?\s+cream\b/i,
+      ingRe: /\b(?:heavy(?:\s+whipping)?\s+cream|whipping\s+cream|double\s+cream)\b/i,
+    },
+    { label: "buttermilk", stepRe: /\bbuttermilk\b/i, ingRe: /\bbuttermilk\b/i },
+    { label: "condensed milk", stepRe: /\bcondensed\s+milk\b/i, ingRe: /\bcondensed\s+milk\b/i },
+    { label: "evaporated milk", stepRe: /\bevaporated\s+milk\b/i, ingRe: /\bevaporated\s+milk\b/i },
+  ];
+
+  const missingSecondary: string[] = [];
+  for (const check of secondaryStaples) {
+    if (check.stepRe.test(allStepsText) && !ingredientNames.some((n) => check.ingRe.test(n))) {
+      missingSecondary.push(check.label);
+    }
+  }
+
+  const missingIngredients = [...missingCritical, ...missingSecondary];
+  if (missingCritical.length > 0 || missingIngredients.length >= 2) {
+    return {
+      ok: false,
+      missingIngredients,
+      reason: `Steps reference ingredients missing from the ingredients list: ${missingIngredients.join(", ")}`,
+    };
+  }
+
+  return { ok: true, missingIngredients: [] };
+}
+
+function extractBalancedInnerHtml(
+  html: string,
+  tagName: string,
+  contentStartIdx: number,
+  maxScanBytes = 20_000
+): string {
+  const lower = html.toLowerCase();
+  const openToken = `<${tagName.toLowerCase()}`;
+  const closeToken = `</${tagName.toLowerCase()}`;
+  const limit = Math.min(html.length, contentStartIdx + maxScanBytes);
+
+  let depth = 1;
+  let pos = contentStartIdx;
+
+  while (pos < limit) {
+    const nextOpen = lower.indexOf(openToken, pos);
+    const nextClose = lower.indexOf(closeToken, pos);
+
+    if (nextClose === -1 || nextClose >= limit) {
+      return html.slice(contentStartIdx, limit);
+    }
+
+    if (nextOpen !== -1 && nextOpen < nextClose) {
+      const charAfterOpen = lower[nextOpen + openToken.length];
+      if (!charAfterOpen || /[\s>/]/.test(charAfterOpen)) {
+        depth += 1;
+      }
+      pos = nextOpen + openToken.length;
+    } else {
+      depth -= 1;
+      if (depth <= 0) {
+        return html.slice(contentStartIdx, nextClose);
+      }
+      pos = nextClose + closeToken.length;
+    }
+  }
+
+  return html.slice(contentStartIdx, limit);
+}
+
+function extractElementsTextByClass(
+  html: string,
+  tagPattern: string,
+  classSubstring: string,
+  preserveNewlines = false,
+  maxItems = 80,
+  maxScanBytes = 6_000
+): string[] {
+  const results: string[] = [];
+  const escapedClass = classSubstring.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const tagRe = new RegExp(
+    `<(${tagPattern})\\b[^>]*\\bclass=["'][^"']*\\b${escapedClass}\\b[^"']*["'][^>]*>`,
+    "gi"
+  );
+
+  let match: RegExpExecArray | null;
+  while ((match = tagRe.exec(html)) !== null && results.length < maxItems) {
+    const tagName = match[1];
+    const startIdx = match.index + match[0].length;
+    const inner = extractBalancedInnerHtml(html, tagName, startIdx, maxScanBytes);
+    const text = cleanText(inner, preserveNewlines);
+    if (text) {
+      results.push(text);
+    }
+  }
+
+  return results;
+}
+
+function extractInnerHtmlBlocksByClass(
+  html: string,
+  tagPattern: string,
+  classSubstring: string,
+  maxScanBytes = 35_000
+): string[] {
+  const blocks: string[] = [];
+  const escapedClass = classSubstring.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const tagRe = new RegExp(
+    `<(${tagPattern})\\b[^>]*\\bclass=["'][^"']*\\b${escapedClass}\\b[^"']*["'][^>]*>`,
+    "gi"
+  );
+
+  let match: RegExpExecArray | null;
+  while ((match = tagRe.exec(html)) !== null && blocks.length < 10) {
+    const tagName = match[1];
+    const startIdx = match.index + match[0].length;
+    blocks.push(extractBalancedInnerHtml(html, tagName, startIdx, maxScanBytes));
+  }
+
+  return blocks;
+}
+
+function extractListTagTexts(fragment: string, tagName: "li" | "p", preserveNewlines = false): string[] {
+  const items: string[] = [];
+  const tagRe = new RegExp(`<${tagName}\\b[^>]*>`, "gi");
+  let match: RegExpExecArray | null;
+  while ((match = tagRe.exec(fragment)) !== null && items.length < 100) {
+    const startIdx = match.index + match[0].length;
+    const inner = extractBalancedInnerHtml(fragment, tagName, startIdx, 4_000);
+    const text = cleanText(inner, preserveNewlines);
+    if (text) {
+      items.push(text);
+    }
+  }
+  return items;
+}
+
+function extractFromRecipePluginDom(html: string, pageUrl: string): ParsedRecipeData | null {
+  if (!/wprm-recipe-ingredient|tasty-recipes-ingredients|mv-create-ingredients/i.test(html)) {
+    return null;
+  }
+
+  let rawIngredientLines: string[] = [];
+  let rawInstructions: string[] = [];
+  let domTitle = "";
+
+  // 1. WP Recipe Maker (WPRM)
+  if (/wprm-recipe-ingredient/i.test(html)) {
+    rawIngredientLines = extractElementsTextByClass(html, "li", "wprm-recipe-ingredient", false);
+    if (rawIngredientLines.length === 0) {
+      const blocks = extractInnerHtmlBlocksByClass(html, "div|section", "wprm-recipe-ingredients");
+      rawIngredientLines = blocks.flatMap((b) => extractListTagTexts(b, "li", false));
+    }
+
+    rawInstructions = extractElementsTextByClass(
+      html,
+      "div|span|p",
+      "wprm-recipe-instruction-text",
+      true
+    );
+    if (rawInstructions.length === 0) {
+      rawInstructions = extractElementsTextByClass(html, "li", "wprm-recipe-instruction", true);
+    }
+    domTitle = extractElementsTextByClass(html, "h[1-4]|div", "wprm-recipe-name", false, 1)[0] || "";
+  }
+
+  // 2. Tasty Recipes
+  if (
+    (rawIngredientLines.length === 0 || rawInstructions.length === 0) &&
+    /tasty-recipes-ingredients/i.test(html)
+  ) {
+    const ingBlocks = extractInnerHtmlBlocksByClass(html, "div|section", "tasty-recipes-ingredients");
+    const stepBlocks = extractInnerHtmlBlocksByClass(html, "div|section", "tasty-recipes-instructions");
+    const tastyIngs = ingBlocks.flatMap((b) => extractListTagTexts(b, "li", false));
+    let tastySteps = stepBlocks.flatMap((b) => extractListTagTexts(b, "li", true));
+    if (tastySteps.length === 0) {
+      tastySteps = stepBlocks.flatMap((b) => extractListTagTexts(b, "p", true));
+    }
+    if (tastyIngs.length > 0 && tastySteps.length > 0) {
+      rawIngredientLines = tastyIngs;
+      rawInstructions = tastySteps;
+      if (!domTitle) {
+        domTitle =
+          extractElementsTextByClass(html, "h[1-4]", "tasty-recipes-title", false, 1)[0] || "";
+      }
+    }
+  }
+
+  // 3. Mediavine Create
+  if (
+    (rawIngredientLines.length === 0 || rawInstructions.length === 0) &&
+    /mv-create-ingredients/i.test(html)
+  ) {
+    const ingBlocks = extractInnerHtmlBlocksByClass(html, "div|section", "mv-create-ingredients");
+    const stepBlocks = extractInnerHtmlBlocksByClass(html, "div|section", "mv-create-instructions");
+    const mvIngs = ingBlocks.flatMap((b) => extractListTagTexts(b, "li", false));
+    const mvSteps = stepBlocks.flatMap((b) => extractListTagTexts(b, "li", true));
+    if (mvIngs.length > 0 && mvSteps.length > 0) {
+      rawIngredientLines = mvIngs;
+      rawInstructions = mvSteps;
+      if (!domTitle) {
+        domTitle = extractElementsTextByClass(html, "h[1-4]", "mv-create-title", false, 1)[0] || "";
+      }
+    }
+  }
+
+  const ingredients = rawIngredientLines.map(parseIngredientLine).filter((i) => i.name.length > 0);
+  const instructions = rawInstructions.map((s) => s.trim()).filter(Boolean);
+  if (ingredients.length === 0 || instructions.length === 0) {
+    return null;
+  }
+
+  const title = domTitle || extractMetaContent(html, ["og:title", "twitter:title"]);
+  const description = extractMetaContent(html, ["og:description", "description", "twitter:description"]);
+  const imageUrl = sanitizeImageUrl(
+    extractMetaContent(html, ["og:image:secure_url", "og:image", "twitter:image", "twitter:image:src"]),
+    pageUrl
+  );
+
+  const timeText =
+    extractElementsTextByClass(html, "div|span|p", "wprm-recipe-total-time-container", false, 1)[0] ||
+    extractElementsTextByClass(html, "span", "tasty-recipes-total-time", false, 1)[0] ||
+    extractElementsTextByClass(html, "div|span", "mv-create-time-total", false, 1)[0] ||
+    "";
+  const cookingTime = parseIsoDurationMinutes(timeText);
+
+  const yieldText =
+    extractElementsTextByClass(html, "span|div", "wprm-recipe-servings-with-unit", false, 1)[0] ||
+    extractElementsTextByClass(html, "span", "wprm-recipe-servings", false, 1)[0] ||
+    extractElementsTextByClass(html, "span", "tasty-recipes-yield", false, 1)[0] ||
+    extractElementsTextByClass(html, "div|span", "mv-create-yield", false, 1)[0] ||
+    "";
+  const { servings, yieldNote } = parseServings(yieldText);
+
+  return finalizeRecipe({
+    title,
+    description,
+    cuisine: mapCuisine("", "", title),
+    mealType: mapMealType("", "", title),
+    cookingTime,
+    servings,
+    ingredients,
+    instructions,
+    imageUrl,
+    sourceUrl: pageUrl,
+    notes: yieldNote ? `Yield: ${yieldNote}` : "",
+  });
+}
+
 export function extractRecipeFromHtml(
   html: string,
   pageUrl: string
-): { recipe: ParsedRecipeData; method: "json-ld" | "microdata" } | null {
+): { recipe: ParsedRecipeData; method: "json-ld" | "microdata" | "dom-recipe-card" } | null {
   const fromJsonLd = extractFromJsonLd(html, pageUrl);
   if (fromJsonLd) {
     return { recipe: fromJsonLd, method: "json-ld" };
@@ -1589,40 +2008,287 @@ export function extractRecipeFromHtml(
   if (fromMicrodata) {
     return { recipe: fromMicrodata, method: "microdata" };
   }
+  const fromDom = extractFromRecipePluginDom(html, pageUrl);
+  if (fromDom) {
+    return { recipe: fromDom, method: "dom-recipe-card" };
+  }
   return null;
 }
 
-function cleanHtmlForLlm(html: string): string {
-  return html
-    .replace(/<script[^>]*>[\s\S]*?<\/script>/gi, " ")
-    .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, " ")
-    .replace(/<svg[^>]*>[\s\S]*?<\/svg>/gi, " ")
-    .replace(/<iframe[^>]*>[\s\S]*?<\/iframe>/gi, " ")
-    .replace(/<nav[^>]*>[\s\S]*?<\/nav>/gi, " ")
-    .replace(/<footer[^>]*>[\s\S]*?<\/footer>/gi, " ")
-    .replace(/<!--[\s\S]*?-->/g, " ")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 15_000);
+function stripHtmlTagsToText(htmlSlice: string): string {
+  return decodeHtmlEntities(
+    htmlSlice
+      .replace(/<script[^>]*>[\s\S]*?<\/script>/gi, " ")
+      .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, " ")
+      .replace(/<svg[^>]*>[\s\S]*?<\/svg>/gi, " ")
+      .replace(/<iframe[^>]*>[\s\S]*?<\/iframe>/gi, " ")
+      .replace(/<nav[^>]*>[\s\S]*?<\/nav>/gi, " ")
+      .replace(/<footer[^>]*>[\s\S]*?<\/footer>/gi, " ")
+      .replace(/<!--[\s\S]*?-->/g, " ")
+      .replace(/<\/?(?:li|p|div|h[1-6]|tr|br)\b[^>]*>/gi, "\n")
+      .replace(/<[^>]+>/g, " ")
+  )
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n{2,}/g, "\n")
+    .trim();
+}
+
+export function cleanHtmlForLlm(html: string): string {
+  if (!html) return "";
+
+  const metaTitle = extractMetaContent(html, ["og:title", "twitter:title"]);
+  const tagTitleMatch = !metaTitle ? html.match(/<title[^>]*>([\s\S]*?)<\/title>/i) : null;
+  const pageTitle = metaTitle || (tagTitleMatch?.[1] ? cleanText(tagTitleMatch[1]) : "");
+  const titleHeader = pageTitle ? `Title: ${pageTitle}\n\n` : "";
+
+  const MAX_SNIPPET_CHARS = 24_000;
+
+  // 1. Target known recipe card containers directly in raw HTML (skips blog story prose at top of page)
+  const containerMatch = html.match(
+    /\b(?:wprm-recipe|tasty-recipes|mv-creation|mv-create-card|easyrecipe|jetpack-recipe|recipe-card|recipe-ingredients)\b/i
+  );
+  if (containerMatch && typeof containerMatch.index === "number") {
+    const start = Math.max(0, containerMatch.index - 500);
+    const slice = html.slice(start, start + 65_000);
+    const cleanedCard = stripHtmlTagsToText(slice);
+    if (cleanedCard.length >= 80) {
+      const combined = pageTitle && !cleanedCard.toLowerCase().includes(pageTitle.toLowerCase().slice(0, 20))
+        ? `${titleHeader}${cleanedCard}`
+        : cleanedCard;
+      return combined.slice(0, MAX_SNIPPET_CHARS);
+    }
+  }
+
+  // 2. Fallback: strip full document and center window on "Ingredients" heading near Instructions/Directions/Method
+  const cleanedFull = stripHtmlTagsToText(html);
+  const ingRe = /\bingredients\b/gi;
+  const ingMatches: number[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = ingRe.exec(cleanedFull)) !== null) {
+    ingMatches.push(m.index);
+  }
+
+  if (ingMatches.length > 0) {
+    const stepRe = /\b(?:instructions|directions|method)\b/i;
+    let bestPreferredIdx = -1;
+    let bestPreferredDistance = Infinity;
+    let bestFallbackIdx = -1;
+    let bestFallbackDistance = Infinity;
+
+    for (const idx of ingMatches) {
+      const lookahead = cleanedFull.slice(idx, idx + 12_000);
+      const stepMatch = lookahead.match(stepRe);
+      if (stepMatch && typeof stepMatch.index === "number") {
+        if (stepMatch.index >= 40 && stepMatch.index < bestPreferredDistance) {
+          bestPreferredDistance = stepMatch.index;
+          bestPreferredIdx = idx;
+        } else if (stepMatch.index < bestFallbackDistance) {
+          bestFallbackDistance = stepMatch.index;
+          bestFallbackIdx = idx;
+        }
+      }
+    }
+
+    const chosenIdx =
+      bestPreferredIdx !== -1
+        ? bestPreferredIdx
+        : bestFallbackIdx !== -1
+        ? bestFallbackIdx
+        : ingMatches[ingMatches.length - 1];
+    const windowStart = Math.max(0, chosenIdx - 1_000);
+    const availableBodyBudget = Math.max(4_000, MAX_SNIPPET_CHARS - titleHeader.length);
+    const windowed = cleanedFull.slice(windowStart, windowStart + availableBodyBudget);
+    const withTitle =
+      windowStart > 0 && pageTitle && !windowed.toLowerCase().includes(pageTitle.toLowerCase().slice(0, 20))
+        ? `${titleHeader}${windowed}`
+        : windowed;
+    return withTitle.slice(0, MAX_SNIPPET_CHARS);
+  }
+
+  const result = pageTitle && !cleanedFull.toLowerCase().includes(pageTitle.toLowerCase().slice(0, 20))
+    ? `${titleHeader}${cleanedFull}`
+    : cleanedFull;
+  return result.slice(0, MAX_SNIPPET_CHARS);
+}
+
+export async function extractYouTubeRecipeText(
+  rawUrl: string,
+  fetchImpl?: typeof fetch,
+  timeoutMs = 5_000
+): Promise<{ title: string; description: string } | null> {
+  const validated = validatePublicHttpUrl(rawUrl);
+  if (!validated.ok || !validated.url) return null;
+
+  const host = validated.url.hostname.replace(/^www\./i, "").toLowerCase();
+  if (
+    host !== "youtube.com" &&
+    !host.endsWith(".youtube.com") &&
+    host !== "youtu.be"
+  ) {
+    return null;
+  }
+
+  const fetched = await fetchHtmlBounded(validated.url, resolveFetch(fetchImpl), timeoutMs, 3);
+  if (!fetched.ok || !fetched.html) return null;
+
+  const html = fetched.html.slice(0, 512 * 1024);
+  const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const rawTitle = titleMatch?.[1] ? cleanText(titleMatch[1]).replace(/\s*-\s*YouTube$/i, "").trim() : "";
+
+  let description = "";
+  const marker = '"shortDescription":"';
+  const markerIdx = html.indexOf(marker);
+  if (markerIdx !== -1) {
+    const start = markerIdx + marker.length;
+    const endLimit = Math.min(html.length, start + 40_000);
+    let escaped = false;
+    let endIdx = -1;
+    for (let i = start; i < endLimit; i++) {
+      const ch = html[i];
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (ch === "\\") {
+        escaped = true;
+        continue;
+      }
+      if (ch === '"') {
+        endIdx = i;
+        break;
+      }
+    }
+    if (endIdx !== -1) {
+      const literal = `"${html.slice(start, endIdx)}"`;
+      try {
+        const parsed = JSON.parse(literal);
+        if (typeof parsed === "string") {
+          description = parsed.trim();
+        }
+      } catch {
+        // ignore malformed escape sequence
+      }
+    }
+  }
+
+  if (
+    description.length < 120 ||
+    !/\b(?:cup|cups|tbsp|tsp|tablespoon|teaspoon|gram|grams|oz|lb|ml|kg|ingredients|method|recipe|minutes?)\b/i.test(
+      description
+    )
+  ) {
+    return null;
+  }
+
+  return {
+    title: rawTitle,
+    description: description.slice(0, 16_000),
+  };
+}
+
+export async function extractRedditRecipeText(
+  rawUrl: string,
+  fetchImpl?: typeof fetch,
+  timeoutMs = 4_000
+): Promise<{ title: string; text: string } | null> {
+  const validated = validatePublicHttpUrl(rawUrl);
+  if (!validated.ok || !validated.url) return null;
+
+  const host = validated.url.hostname.replace(/^www\./i, "").toLowerCase();
+  if (host !== "reddit.com" && !host.endsWith(".reddit.com")) {
+    return null;
+  }
+
+  const pathname = validated.url.pathname.replace(/\/+$/, "");
+  if (!/^\/r\/[^/]+\/comments\/[^/]+/i.test(pathname)) {
+    return null;
+  }
+
+  const jsonUrl = `https://old.reddit.com${pathname}.json?limit=8&sort=top`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const fetcher = resolveFetch(fetchImpl);
+
+  try {
+    const res = await fetcher(jsonUrl, {
+      method: "GET",
+      headers: {
+        "User-Agent": "CookBookRecipeExtractor/1.0",
+        Accept: "application/json",
+      },
+      signal: controller.signal,
+    });
+
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      return null;
+    }
+
+    const payload = (await res.json()) as any;
+    if (!Array.isArray(payload)) return null;
+
+    const postData = payload?.[0]?.data?.children?.[0]?.data;
+    const title = typeof postData?.title === "string" ? postData.title.trim() : "";
+    const selftext =
+      typeof postData?.selftext === "string" &&
+      postData.selftext !== "[deleted]" &&
+      postData.selftext !== "[removed]"
+        ? postData.selftext.trim()
+        : "";
+
+    const commentNodes = Array.isArray(payload?.[1]?.data?.children) ? payload[1].data.children : [];
+    const comments: string[] = [];
+    for (const node of commentNodes) {
+      if (comments.length >= 5) break;
+      const body = typeof node?.data?.body === "string" ? node.data.body.trim() : "";
+      if (body && body !== "[deleted]" && body !== "[removed]") {
+        comments.push(body);
+      }
+    }
+
+    const parts: string[] = [];
+    if (title) parts.push(`Post Title: ${title}`);
+    if (selftext) parts.push(`Post Body:\n${selftext}`);
+    if (comments.length > 0) parts.push(`Top Comments:\n${comments.join("\n---\n")}`);
+
+    const combined = parts.join("\n\n").slice(0, 16_000).trim();
+    if (combined.length < 120) return null;
+
+    return { title, text: combined };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function extractWithGeminiFallback(
   pageUrl: string,
   html: string,
   geminiApiKey: string,
-  fetchImpl: typeof fetch
+  fetchImpl: typeof fetch,
+  geminiModel?: string
 ): Promise<ParsedRecipeData | null> {
   const snippet = html ? cleanHtmlForLlm(html) : "";
+  if (snippet.length < 80) {
+    return null;
+  }
+
   const ogImage = html
-    ? sanitizeImageUrl(extractMetaContent(html, ["og:image", "twitter:image"]), pageUrl)
+    ? sanitizeImageUrl(
+        extractMetaContent(html, ["og:image:secure_url", "og:image", "twitter:image", "twitter:image:src"]),
+        pageUrl
+      )
     : "";
 
-  const prompt = `Extract or reconstruct the recipe for the URL: ${pageUrl}
+  const basePrompt = `Extract the COMPLETE recipe strictly from the webpage text below for URL: ${pageUrl}
 
-${snippet ? `Webpage text excerpt:\n${snippet}` : "The page blocked direct fetching; reconstruct the well-known recipe from this URL if you know it."}
+Webpage text excerpt:
+${snippet}
 
 Rules:
+- EXTRACTIVE ONLY: Extract EVERY SINGLE ingredient (with exact measurements and units — NEVER summarize, skip pantry staples like eggs, egg yolks, white & brown sugars, baking soda/powder, salt, vanilla, butter, oils, spices) and EVERY SINGLE instruction step present on the page. Never drop or merge steps.
+- Consistency check: EVERY ingredient mentioned anywhere in the steps MUST appear in \`ingredients\`.
 - Enforce a 100% Halal diet: substitute any pork/pork-derivatives with Halal beef/chicken/turkey, and substitute alcohol (except wine vinegars and mirin) with non-alcoholic broth or juice.
 - cuisine must be one of: ${VALID_CUISINES.join(", ")}.
 - mealType must be one of: ${VALID_MEAL_TYPES.join(", ")}.
@@ -1633,105 +2299,182 @@ Rules:
 - notes: optional cooking tips or technique notes only — do NOT include website names, URLs, author credits, or "Recipe by ..." / "Source: ..." lines (the website is already linked separately).
 - Return ONLY a single JSON object with keys: title, description, cuisine, mealType, cookingTime, servings, ingredients, instructions, notes, nutrition ({ calories, protein, carbs, fat }).`;
 
-  const models: Array<{ id: string; sendTemperature?: boolean }> = [
-    { id: "gemini-3.5-flash-lite", sendTemperature: false },
-    { id: "gemini-3.6-flash", sendTemperature: false },
-    { id: "gemini-3.8-flash", sendTemperature: false },
-    { id: "gemini-2.5-flash-lite", sendTemperature: true },
-    { id: "gemini-flash-latest", sendTemperature: false },
-  ];
+  const tryModels = async (models: GeminiModelSpec[]): Promise<{
+    recipe: ParsedRecipeData | null;
+    sawUnavailable: boolean;
+    sawFatalAuth: boolean;
+    triedIds: string[];
+  }> => {
+    let sawUnavailable = false;
+    let sawFatalAuth = false;
+    const triedIds: string[] = [];
 
-  for (const model of models) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS);
-    try {
-      const generationConfig: Record<string, any> = {
-        responseMimeType: "application/json",
-      };
-      if (model.sendTemperature) {
-        generationConfig.temperature = 0.2;
-      }
+    for (const model of models) {
+      triedIds.push(model.id);
+      let stripOptionalConfig = false;
+      let correctionFeedback = "";
 
-      const res = await fetchImpl(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model.id}:generateContent`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "x-goog-api-key": geminiApiKey,
-          },
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: prompt }] }],
-            generationConfig,
-          }),
-          signal: controller.signal,
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS);
+        try {
+          const generationConfig: Record<string, any> = {
+            responseMimeType: "application/json",
+          };
+          if (!stripOptionalConfig) {
+            if (model.sendTemperature) {
+              generationConfig.temperature = 0.2;
+            }
+            if (model.thinkingLevel) {
+              generationConfig.thinkingConfig = { thinkingLevel: model.thinkingLevel };
+            }
+          }
+
+          const prompt = correctionFeedback
+            ? `${basePrompt}\n\nCORRECTION REQUIRED: Your previous response omitted ingredients referenced in the steps (${correctionFeedback}). Return the COMPLETE recipe including EVERY ingredient and ALL steps.`
+            : basePrompt;
+
+          const res = await fetchImpl(
+            `https://generativelanguage.googleapis.com/v1beta/models/${model.id}:generateContent`,
+            {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "x-goog-api-key": geminiApiKey,
+              },
+              body: JSON.stringify({
+                contents: [{ parts: [{ text: prompt }] }],
+                generationConfig,
+              }),
+              signal: controller.signal,
+            }
+          );
+
+          if (!res.ok) {
+            const errText = await res.text().catch(() => "");
+            if (res.status === 401 || res.status === 403) {
+              sawFatalAuth = true;
+              return { recipe: null, sawUnavailable, sawFatalAuth, triedIds };
+            }
+            if (isModelUnavailableError(res.status, errText)) {
+              sawUnavailable = true;
+              break;
+            }
+            if (
+              !stripOptionalConfig &&
+              res.status === 400 &&
+              /(?:thinkingconfig|thinkinglevel|thinking_level|temperature|unknown name|invalid json payload)/i.test(
+                errText
+              )
+            ) {
+              stripOptionalConfig = true;
+              continue;
+            }
+            break;
+          }
+
+          const data: any = await res.json();
+          const finishReason = data?.candidates?.[0]?.finishReason;
+          if (finishReason === "MAX_TOKENS") {
+            break;
+          }
+
+          const parts = data?.candidates?.[0]?.content?.parts;
+          const text: string = Array.isArray(parts)
+            ? parts
+                .filter((p: any) => !p?.thought && typeof p?.text === "string")
+                .map((p: any) => p.text)
+                .join("")
+            : "";
+          if (!text.trim()) break;
+
+          let cleaned = text.trim();
+          if (cleaned.includes("```")) {
+            const m = cleaned.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
+            if (m?.[1]) cleaned = m[1].trim();
+          }
+          const parsed = JSON.parse(cleaned);
+          if (!parsed || typeof parsed !== "object") break;
+
+          const rawIngs: Ingredient[] = Array.isArray(parsed.ingredients)
+            ? parsed.ingredients.map((i: any) => ({
+                name: String(i?.name || ""),
+                amount: typeof i?.amount === "number" ? i.amount : parseFloat(String(i?.amount || "0")) || 0,
+                unit: String(i?.unit || ""),
+              }))
+            : [];
+          const rawSteps: string[] = Array.isArray(parsed.instructions)
+            ? parsed.instructions.map((s: any) => cleanText(String(s || ""), true)).filter(Boolean)
+            : [];
+
+          if (rawIngs.length === 0 && rawSteps.length === 0) break;
+
+          const completeness = validateRecipeCompleteness({
+            ingredients: rawIngs,
+            instructions: rawSteps,
+          });
+          if (!completeness.ok) {
+            if (!correctionFeedback && completeness.missingIngredients.length > 0) {
+              correctionFeedback = completeness.missingIngredients.join(", ");
+              continue;
+            }
+            break;
+          }
+
+          const rawMeal = String(parsed.mealType || "");
+          const normalizedMeal: MealType =
+            rawMeal.toLowerCase() === "appetizer"
+              ? "Starter"
+              : VALID_MEAL_TYPES.includes(rawMeal as MealType)
+              ? (rawMeal as MealType)
+              : mapMealType(rawMeal, "", String(parsed.title || ""));
+
+          return {
+            recipe: finalizeRecipe({
+              title: cleanText(parsed.title) || "Imported Recipe",
+              description: cleanText(parsed.description),
+              cuisine: VALID_CUISINES.includes(parsed.cuisine)
+                ? parsed.cuisine
+                : mapCuisine(parsed.cuisine, "", ""),
+              mealType: normalizedMeal,
+              cookingTime: typeof parsed.cookingTime === "number" ? parsed.cookingTime : 30,
+              servings: typeof parsed.servings === "number" ? parsed.servings : 4,
+              ingredients: rawIngs,
+              instructions: rawSteps,
+              imageUrl: ogImage,
+              sourceUrl: pageUrl,
+              notes: cleanText(parsed.notes, true),
+              nutrition: parseNutrition(parsed.nutrition),
+            }),
+            sawUnavailable,
+            sawFatalAuth,
+            triedIds,
+          };
+        } catch {
+          break;
+        } finally {
+          clearTimeout(timer);
         }
-      );
-
-      if (!res.ok) {
-        await res.body?.cancel().catch(() => {});
-        continue;
       }
+    }
 
-      const data: any = await res.json();
-      const parts = data?.candidates?.[0]?.content?.parts;
-      const text: string = Array.isArray(parts)
-        ? parts
-            .filter((p: any) => !p?.thought && typeof p?.text === "string")
-            .map((p: any) => p.text)
-            .join("")
-        : "";
-      if (!text.trim()) continue;
+    return { recipe: null, sawUnavailable, sawFatalAuth, triedIds };
+  };
 
-      let cleaned = text.trim();
-      if (cleaned.includes("```")) {
-        const m = cleaned.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
-        if (m?.[1]) cleaned = m[1].trim();
-      }
-      const parsed = JSON.parse(cleaned);
-      if (!parsed || typeof parsed !== "object") continue;
+  const staticModels = buildGeminiModelChain(geminiModel);
+  const firstPass = await tryModels(staticModels);
+  if (firstPass.recipe) return firstPass.recipe;
 
-      const rawIngs: Ingredient[] = Array.isArray(parsed.ingredients)
-        ? parsed.ingredients.map((i: any) => ({
-            name: String(i?.name || ""),
-            amount: typeof i?.amount === "number" ? i.amount : parseFloat(String(i?.amount || "0")) || 0,
-            unit: String(i?.unit || ""),
-          }))
-        : [];
-      const rawSteps: string[] = Array.isArray(parsed.instructions)
-        ? parsed.instructions.map((s: any) => cleanText(String(s || ""), true)).filter(Boolean)
-        : [];
-
-      if (rawIngs.length === 0 && rawSteps.length === 0) continue;
-
-      const rawMeal = String(parsed.mealType || "");
-      const normalizedMeal: MealType =
-        rawMeal.toLowerCase() === "appetizer"
-          ? "Starter"
-          : VALID_MEAL_TYPES.includes(rawMeal as MealType)
-          ? (rawMeal as MealType)
-          : mapMealType(rawMeal, "", String(parsed.title || ""));
-
-      return finalizeRecipe({
-        title: cleanText(parsed.title) || "Imported Recipe",
-        description: cleanText(parsed.description),
-        cuisine: VALID_CUISINES.includes(parsed.cuisine)
-          ? parsed.cuisine
-          : mapCuisine(parsed.cuisine, "", ""),
-        mealType: normalizedMeal,
-        cookingTime: typeof parsed.cookingTime === "number" ? parsed.cookingTime : 30,
-        servings: typeof parsed.servings === "number" ? parsed.servings : 4,
-        ingredients: rawIngs,
-        instructions: rawSteps,
-        imageUrl: ogImage,
-        sourceUrl: pageUrl,
-        notes: cleanText(parsed.notes, true),
-        nutrition: parseNutrition(parsed.nutrition),
-      });
-    } catch {
-      // Try next fallback model
-    } finally {
-      clearTimeout(timer);
+  if (firstPass.sawUnavailable && !firstPass.sawFatalAuth) {
+    const discovered = await discoverLiveGeminiModels({
+      apiKey: geminiApiKey,
+      excludeIds: new Set(firstPass.triedIds),
+      fetchImpl,
+      timeoutMs: 2_500,
+    });
+    if (discovered.length > 0) {
+      const secondPass = await tryModels(discovered);
+      if (secondPass.recipe) return secondPass.recipe;
     }
   }
 
@@ -1831,7 +2574,7 @@ async function fetchHtmlBounded(
             ok: false,
             status: 502,
             upstreamStatus: response.status,
-            error: `This website blocked automated recipe access (HTTP ${response.status}). You can copy the recipe into the Write Manually tab instead.`,
+            error: `This website blocked automated recipe access (HTTP ${response.status}) or requires a subscription. Copy the recipe into the Write Manually tab instead.`,
           };
         }
         return {
@@ -1954,35 +2697,31 @@ export async function parseRecipeFromUrl(
         fetched.finalUrl,
         fetched.html,
         options.geminiApiKey.trim(),
-        fetchImpl
+        fetchImpl,
+        options.geminiModel
       );
       if (fromGemini) {
         return { ok: true, status: 200, recipe: fromGemini, method: "gemini" };
       }
     }
 
+    const fallbackOgImage = sanitizeImageUrl(
+      extractMetaContent(fetched.html || "", [
+        "og:image:secure_url",
+        "og:image",
+        "twitter:image",
+        "twitter:image:src",
+      ]),
+      fetched.finalUrl || validated.url.toString()
+    );
+
     return {
       ok: false,
       status: 422,
+      ...(fallbackOgImage ? { extractedImageUrl: fallbackOgImage } : {}),
       error:
         "No recipe data was found on that webpage. Try a direct recipe page link or use the Write Manually tab.",
     };
-  }
-
-  // If the target site blocked direct fetch (401/402/403) and Gemini key is available, attempt AI fallback
-  if (
-    options.geminiApiKey?.trim() &&
-    (fetched.upstreamStatus === 401 || fetched.upstreamStatus === 402 || fetched.upstreamStatus === 403)
-  ) {
-    const fromGemini = await extractWithGeminiFallback(
-      validated.url.toString(),
-      "",
-      options.geminiApiKey.trim(),
-      fetchImpl
-    );
-    if (fromGemini) {
-      return { ok: true, status: 200, recipe: fromGemini, method: "gemini" };
-    }
   }
 
   return { ok: false, status: fetched.status, error: fetched.error };

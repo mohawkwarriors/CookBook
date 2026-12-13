@@ -161,9 +161,34 @@ export function cleanDishQuery(raw: string): string {
   );
 }
 
+function resolveFetch(customFetch?: typeof fetch): typeof fetch {
+  if (customFetch) {
+    return (...args: Parameters<typeof fetch>) => customFetch(...args);
+  }
+  return (...args: Parameters<typeof fetch>) => fetch(...args);
+}
+
 function getHostname(url: string): string {
   try {
     return new URL(url).hostname.replace(/^www\./, "").toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+function matchesDomainHost(host: string, domain: string): boolean {
+  if (!host || !domain) return false;
+  return host === domain || host.endsWith(`.${domain}`);
+}
+
+function normalizeComparablePageUrl(rawUrl?: string): string {
+  if (!rawUrl) return "";
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
+    return `${parsed.hostname.replace(/^www\./i, "").toLowerCase()}${parsed.pathname
+      .replace(/\/+$/, "")
+      .toLowerCase()}`;
   } catch {
     return "";
   }
@@ -220,11 +245,36 @@ function isAllowedImage(
   return true;
 }
 
-function scoreImage(url: string, pageUrl: string, title: string, width?: number, height?: number): number {
+function scoreImage(
+  url: string,
+  pageUrl: string,
+  title: string,
+  width?: number,
+  height?: number,
+  preferredSourceHost?: string,
+  preferredSourceUrl?: string
+): number {
   let score = 0;
-  const host = getHostname(pageUrl || url);
+  const pageHost = getHostname(pageUrl);
+  const imgHost = getHostname(url);
+  const host = pageHost || imgHost;
   const lowerTitle = title.toLowerCase();
   const lowerUrl = url.toLowerCase();
+
+  if (preferredSourceUrl) {
+    const candidateComp = normalizeComparablePageUrl(pageUrl);
+    if (candidateComp && candidateComp === preferredSourceUrl) {
+      score += 160;
+    }
+  }
+  if (preferredSourceHost) {
+    if (
+      matchesDomainHost(pageHost, preferredSourceHost) ||
+      matchesDomainHost(imgHost, preferredSourceHost)
+    ) {
+      score += 110;
+    }
+  }
 
   if (EDITORIAL_FOOD_DOMAINS.some((d) => host.includes(d))) {
     score += 55;
@@ -255,7 +305,12 @@ function scoreImage(url: string, pageUrl: string, title: string, width?: number,
   return score;
 }
 
-function filterAndScoreCandidates(raw: RawCandidate[], maxResults: number): ScoredPhoto[] {
+function filterAndScoreCandidates(
+  raw: RawCandidate[],
+  maxResults: number,
+  preferredSourceHost?: string,
+  preferredSourceUrl?: string
+): ScoredPhoto[] {
   const toScored = (item: RawCandidate, bonus = 0): ScoredPhoto => {
     const domain = getHostname(item.pageUrl || item.url);
     return {
@@ -263,7 +318,16 @@ function filterAndScoreCandidates(raw: RawCandidate[], maxResults: number): Scor
       fallbackUrl: item.fallbackUrl && item.fallbackUrl !== item.url ? item.fallbackUrl : undefined,
       label: item.title,
       source: domain || "Web",
-      score: scoreImage(item.url, item.pageUrl, item.title, item.width, item.height) + bonus,
+      score:
+        scoreImage(
+          item.url,
+          item.pageUrl,
+          item.title,
+          item.width,
+          item.height,
+          preferredSourceHost,
+          preferredSourceUrl
+        ) + bonus,
     };
   };
 
@@ -290,53 +354,64 @@ function filterAndScoreCandidates(raw: RawCandidate[], maxResults: number): Scor
 async function fetchSerperRaw(
   searchQuery: string,
   apiKey: string,
-  fallbackTitle: string
+  fallbackTitle: string,
+  fetchImpl: typeof fetch,
+  timeoutMs = 4_500
 ): Promise<{ items: RawCandidate[]; error?: string }> {
-  const res = await fetch("https://google.serper.dev/images", {
-    method: "POST",
-    headers: {
-      "X-API-KEY": apiKey,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      q: searchQuery,
-      num: 30,
-    }),
-  });
-
-  if (!res.ok) {
-    let detail = "";
-    try {
-      detail = (await res.text()).slice(0, 120);
-    } catch {
-      // ignore body read errors
-    }
-    return { items: [], error: `Serper HTTP ${res.status}${detail ? `: ${detail}` : ""}` };
-  }
-
-  const data = (await res.json()) as { images?: any[] };
-  const items: RawCandidate[] = [];
-
-  for (const item of data.images || []) {
-    const url = item.imageUrl || "";
-    if (!url) continue;
-    items.push({
-      url,
-      fallbackUrl: item.thumbnailUrl || undefined,
-      pageUrl: item.link || "",
-      width: Number(item.imageWidth) || undefined,
-      height: Number(item.imageHeight) || undefined,
-      title: item.title || fallbackTitle,
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetchImpl("https://google.serper.dev/images", {
+      method: "POST",
+      headers: {
+        "X-API-KEY": apiKey,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        q: searchQuery,
+        num: 30,
+      }),
+      signal: controller.signal,
     });
-  }
 
-  return { items };
+    if (!res.ok) {
+      let detail = "";
+      try {
+        detail = (await res.text()).slice(0, 120);
+      } catch {
+        // ignore body read errors
+      }
+      return { items: [], error: `Serper HTTP ${res.status}${detail ? `: ${detail}` : ""}` };
+    }
+
+    const data = (await res.json()) as { images?: any[] };
+    const items: RawCandidate[] = [];
+
+    for (const item of data.images || []) {
+      const url = item.imageUrl || "";
+      if (!url) continue;
+      items.push({
+        url,
+        fallbackUrl: item.thumbnailUrl || undefined,
+        pageUrl: item.link || "",
+        width: Number(item.imageWidth) || undefined,
+        height: Number(item.imageHeight) || undefined,
+        title: item.title || fallbackTitle,
+      });
+    }
+
+    return { items };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function fetchBraveRaw(
   searchQuery: string,
   apiKey: string,
-  fallbackTitle: string
+  fallbackTitle: string,
+  fetchImpl: typeof fetch,
+  timeoutMs = 4_500
 ): Promise<{ items: RawCandidate[]; error?: string }> {
   const params = new URLSearchParams({
     q: searchQuery,
@@ -344,34 +419,41 @@ async function fetchBraveRaw(
     safesearch: "strict",
   });
 
-  const res = await fetch(`https://api.search.brave.com/res/v1/images/search?${params.toString()}`, {
-    headers: {
-      Accept: "application/json",
-      "X-Subscription-Token": apiKey,
-    },
-  });
-
-  if (!res.ok) {
-    return { items: [], error: `Brave HTTP ${res.status}` };
-  }
-
-  const data = (await res.json()) as { results?: any[] };
-  const items: RawCandidate[] = [];
-
-  for (const item of data.results || []) {
-    const url = item?.properties?.url || item?.thumbnail?.src || "";
-    if (!url) continue;
-    items.push({
-      url,
-      fallbackUrl: item?.thumbnail?.src || undefined,
-      pageUrl: item?.url || "",
-      width: Number(item?.properties?.width) || undefined,
-      height: Number(item?.properties?.height) || undefined,
-      title: item.title || fallbackTitle,
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetchImpl(`https://api.search.brave.com/res/v1/images/search?${params.toString()}`, {
+      headers: {
+        Accept: "application/json",
+        "X-Subscription-Token": apiKey,
+      },
+      signal: controller.signal,
     });
-  }
 
-  return { items };
+    if (!res.ok) {
+      return { items: [], error: `Brave HTTP ${res.status}` };
+    }
+
+    const data = (await res.json()) as { results?: any[] };
+    const items: RawCandidate[] = [];
+
+    for (const item of data.results || []) {
+      const url = item?.properties?.url || item?.thumbnail?.src || "";
+      if (!url) continue;
+      items.push({
+        url,
+        fallbackUrl: item?.thumbnail?.src || undefined,
+        pageUrl: item?.url || "",
+        width: Number(item?.properties?.width) || undefined,
+        height: Number(item?.properties?.height) || undefined,
+        title: item.title || fallbackTitle,
+      });
+    }
+
+    return { items };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function searchEditorialFoodImages(options: {
@@ -380,12 +462,31 @@ export async function searchEditorialFoodImages(options: {
   serperKey?: string;
   braveKey?: string;
   maxResults?: number;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+  preferredSourceHost?: string;
+  preferredSourceUrl?: string;
+  sourceName?: string;
 }): Promise<EditorialSearchResponse> {
   const rawQuery = options.query.trim();
   const cuisine = (options.cuisine || "").trim();
   const maxResults = options.maxResults ?? 10;
   const serperKey = (options.serperKey || "").trim();
   const braveKey = (options.braveKey || "").trim();
+  const fetchImpl = resolveFetch(options.fetchImpl);
+  const timeoutMs = options.timeoutMs ?? 4_500;
+  const preferredSourceHost = (options.preferredSourceHost || "")
+    .replace(/^www\./i, "")
+    .trim()
+    .toLowerCase();
+  const preferredSourceUrl = normalizeComparablePageUrl(options.preferredSourceUrl);
+  const rawSourceName = (options.sourceName || "").trim();
+  const cleanSourceName =
+    rawSourceName &&
+    !/^(?:curated\b|web recipe$|traditional\b|home[- ]?style$|reddit|youtube)/i.test(rawSourceName)
+      ? rawSourceName
+      : "";
+
   const configured = {
     serper: Boolean(serperKey),
     brave: Boolean(braveKey),
@@ -400,6 +501,10 @@ export async function searchEditorialFoodImages(options: {
     cuisine && cuisine !== "All" && cuisine !== "Other" && !cleaned.toLowerCase().includes(cuisine.toLowerCase())
       ? `${cleaned} ${cuisine}`
       : cleaned;
+  const primarySubject =
+    cleanSourceName && !cleaned.toLowerCase().includes(cleanSourceName.toLowerCase())
+      ? `${cleaned} ${cleanSourceName}`
+      : queryWithCuisine;
 
   let rawCandidates: RawCandidate[] = [];
   let provider: "serper" | "brave" | "none" = "none";
@@ -408,25 +513,59 @@ export async function searchEditorialFoodImages(options: {
   try {
     if (serperKey) {
       provider = "serper";
-      const primary = await fetchSerperRaw(`${queryWithCuisine} recipe`, serperKey, cleaned);
+      const primary = await fetchSerperRaw(
+        `${primarySubject} recipe`,
+        serperKey,
+        cleaned,
+        fetchImpl,
+        timeoutMs
+      );
       rawCandidates = primary.items;
       if (primary.error) error = primary.error;
 
-      let scoredSoFar = filterAndScoreCandidates(rawCandidates, maxResults);
-      if (!error && scoredSoFar.length < maxResults && queryWithCuisine !== cleaned) {
-        const secondary = await fetchSerperRaw(`${cleaned} food recipe`, serperKey, cleaned);
+      const scoredSoFar = filterAndScoreCandidates(
+        rawCandidates,
+        maxResults,
+        preferredSourceHost,
+        preferredSourceUrl
+      );
+      if (!error && scoredSoFar.length < maxResults && primarySubject !== cleaned) {
+        const secondary = await fetchSerperRaw(
+          `${cleaned} food recipe`,
+          serperKey,
+          cleaned,
+          fetchImpl,
+          timeoutMs
+        );
         rawCandidates = [...rawCandidates, ...secondary.items];
         if (secondary.error) error = secondary.error;
       }
     } else if (braveKey) {
       provider = "brave";
-      const primary = await fetchBraveRaw(`${queryWithCuisine} recipe`, braveKey, cleaned);
+      const primary = await fetchBraveRaw(
+        `${primarySubject} recipe`,
+        braveKey,
+        cleaned,
+        fetchImpl,
+        timeoutMs
+      );
       rawCandidates = primary.items;
       if (primary.error) error = primary.error;
 
-      let scoredSoFar = filterAndScoreCandidates(rawCandidates, maxResults);
-      if (!error && scoredSoFar.length < maxResults && queryWithCuisine !== cleaned) {
-        const secondary = await fetchBraveRaw(`${cleaned} food recipe`, braveKey, cleaned);
+      const scoredSoFar = filterAndScoreCandidates(
+        rawCandidates,
+        maxResults,
+        preferredSourceHost,
+        preferredSourceUrl
+      );
+      if (!error && scoredSoFar.length < maxResults && primarySubject !== cleaned) {
+        const secondary = await fetchBraveRaw(
+          `${cleaned} food recipe`,
+          braveKey,
+          cleaned,
+          fetchImpl,
+          timeoutMs
+        );
         rawCandidates = [...rawCandidates, ...secondary.items];
         if (secondary.error) error = secondary.error;
       }
@@ -436,7 +575,12 @@ export async function searchEditorialFoodImages(options: {
     console.error("Editorial image search error:", err);
   }
 
-  const scored = filterAndScoreCandidates(rawCandidates, maxResults);
+  const scored = filterAndScoreCandidates(
+    rawCandidates,
+    maxResults,
+    preferredSourceHost,
+    preferredSourceUrl
+  );
   const seen = new Set<string>();
   const photos: EditorialPhotoResult[] = scored
     .sort((a, b) => b.score - a.score)
@@ -453,4 +597,66 @@ export async function searchEditorialFoodImages(options: {
   return error
     ? { photos, provider, configured, error }
     : { photos, provider, configured };
+}
+
+const NON_IMAGE_SOURCE_HOSTS = [
+  "reddit.com",
+  "redd.it",
+  "youtube.com",
+  "youtu.be",
+  "pinterest.com",
+  "instagram.com",
+  "tiktok.com",
+  "facebook.com",
+];
+
+export async function findSourceHeroImage(options: {
+  title: string;
+  source?: string;
+  sourceUrl?: string;
+  cuisine?: string;
+  serperKey?: string;
+  braveKey?: string;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+}): Promise<string> {
+  const title = (options.title || "").trim();
+  const serperKey = (options.serperKey || "").trim();
+  const braveKey = (options.braveKey || "").trim();
+  if (!title || (!serperKey && !braveKey)) {
+    return "";
+  }
+
+  const rawSourceUrl = (options.sourceUrl || "").trim();
+  const rawHost = getHostname(rawSourceUrl);
+  const preferredSourceHost =
+    rawHost && !NON_IMAGE_SOURCE_HOSTS.some((d) => matchesDomainHost(rawHost, d))
+      ? rawHost
+      : undefined;
+
+  const rawSource = (options.source || "").trim();
+  const cleanSourceName =
+    rawSource &&
+    !/^(?:curated\b|web recipe$|traditional\b|home[- ]?style$)/i.test(rawSource) &&
+    !/\b(?:reddit|youtube|pinterest|instagram|tiktok)\b/i.test(rawSource)
+      ? rawSource
+      : undefined;
+
+  try {
+    const res = await searchEditorialFoodImages({
+      query: title,
+      cuisine: options.cuisine,
+      serperKey,
+      braveKey,
+      maxResults: 5,
+      fetchImpl: options.fetchImpl,
+      timeoutMs: options.timeoutMs ?? 2_200,
+      preferredSourceHost,
+      preferredSourceUrl: preferredSourceHost ? rawSourceUrl : undefined,
+      sourceName: cleanSourceName,
+    });
+    return res.photos[0]?.url || res.photos[0]?.fallbackUrl || "";
+  } catch {
+    return "";
+  }
 }

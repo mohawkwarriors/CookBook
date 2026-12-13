@@ -422,28 +422,66 @@ export default function RecipeFormModal({
         : `Chef's Secret: ${topRecipe.keyTechnique}`;
     }
 
-    const safeIngredients =
-      topRecipe.ingredients && topRecipe.ingredients.length > 0
-        ? topRecipe.ingredients.map((i) => ({
-            name: i.name || "Ingredient",
-            amount: Number.isFinite(i.amount) && i.amount >= 0 ? i.amount : 0,
-            unit: i.unit || "",
-          }))
-        : [{ name: "Main ingredient", amount: 1, unit: "serving" }];
+    if (!topRecipe.ingredients?.length || !topRecipe.instructions?.length) {
+      throw new Error(
+        "Could not load complete ingredients and instructions for this recipe. Please try again."
+      );
+    }
+
+    const safeIngredients = topRecipe.ingredients.map((i) => ({
+      name: i.name || "Ingredient",
+      amount: Number.isFinite(i.amount) && i.amount >= 0 ? i.amount : 0,
+      unit: i.unit || "",
+    }));
+
+    const safeInstructions = topRecipe.instructions
+      .map((step) => (typeof step === "string" ? step.trim() : ""))
+      .filter(Boolean);
+
+    if (safeInstructions.length === 0) {
+      throw new Error(
+        "Could not load complete ingredients and instructions for this recipe. Please try again."
+      );
+    }
+
+    const resolvedCuisine =
+      topRecipe.cuisine && VALID_RECIPE_CUISINES.includes(topRecipe.cuisine)
+        ? topRecipe.cuisine
+        : "Other";
+
+    let resolvedImageUrl = sanitizeImageOrDataUrl(topRecipe.imageUrl);
+    if (!resolvedImageUrl && topRecipe.title) {
+      const imgController = new AbortController();
+      const imgTimer = setTimeout(() => imgController.abort(), 3_000);
+      try {
+        const imgRes = await fetch(
+          `/api/search-recipe-images?q=${encodeURIComponent(topRecipe.title)}&cuisine=${encodeURIComponent(resolvedCuisine)}`,
+          { signal: imgController.signal }
+        );
+        if (imgRes.ok) {
+          const imgData = (await imgRes.json()) as {
+            photos?: Array<{ url?: string; fallbackUrl?: string }>;
+          };
+          const bestPhotoUrl = imgData?.photos?.[0]?.url || imgData?.photos?.[0]?.fallbackUrl;
+          resolvedImageUrl = sanitizeImageOrDataUrl(bestPhotoUrl);
+        }
+      } catch {
+        // Non-blocking: Quick Save still succeeds without an image if lookup fails/times out
+      } finally {
+        clearTimeout(imgTimer);
+      }
+    }
 
     const recipeToSave: any = {
       title: topRecipe.title,
       description: topRecipe.description || "",
-      cuisine: VALID_RECIPE_CUISINES.includes(topRecipe.cuisine) ? topRecipe.cuisine : "Other",
+      cuisine: resolvedCuisine,
       mealType: normalizeMealType(topRecipe.mealType),
       cookingTime: topRecipe.cookingTime || 30,
       servings: Math.max(1, Math.round(topRecipe.servings || 4)),
       ingredients: safeIngredients,
-      instructions:
-        topRecipe.instructions && topRecipe.instructions.length > 0
-          ? topRecipe.instructions
-          : ["Follow chef instructions."],
-      imageUrl: sanitizeImageOrDataUrl(topRecipe.imageUrl),
+      instructions: safeInstructions,
+      imageUrl: resolvedImageUrl,
       sourceUrl: sanitizeHttpUrl(topRecipe.sourceUrl),
       notes: combinedNotes || "",
     };

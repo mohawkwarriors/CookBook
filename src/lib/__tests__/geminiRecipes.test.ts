@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { resetDiscoveredGeminiModelsCache } from "../geminiModels";
 import {
   extractGeminiCandidateText,
   fetchRecipeDetails,
@@ -235,9 +236,23 @@ describe("searchTopRecipes", () => {
     expect(result.data?.recipes[0].rating).toBe(4.9);
   });
 
-  it("verifies and prefers matching culinary domain sourceUrls via Serper for Gemini results", async () => {
+  it("skips paywalled candidates (NYT Cooking) while verifying open culinary URLs from Stage 1 pool", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
+      if (url.includes("google.serper.dev/search")) {
+        return new Response(
+          JSON.stringify({
+            organic: [
+              { title: "Carne Asada - NYT Cooking", link: "https://cooking.nytimes.com/recipes/1234-carne-asada" },
+              {
+                title: "Classic Carne Asada - Sally's Baking Addiction",
+                link: "https://sallysbakingaddiction.com/classic-carne-asada/",
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
       if (url.includes("generativelanguage.googleapis.com")) {
         return new Response(
           JSON.stringify({
@@ -248,9 +263,15 @@ describe("searchTopRecipes", () => {
                     {
                       text: JSON.stringify([
                         {
-                          ...makeRecipePayload("Classic Carne Asada")[0],
+                          ...makeRecipePayload("NYT Carne Asada")[0],
                           source: "NYT Cooking",
-                          sourceUrl: "https://cooking.nytimes.com",
+                          sourceUrl: "https://cooking.nytimes.com/recipes/1234-carne-asada",
+                        },
+                        {
+                          ...makeRecipePayload("Classic Carne Asada")[0],
+                          id: "2",
+                          source: "Sally's Baking Addiction",
+                          sourceUrl: "",
                         },
                       ]),
                     },
@@ -262,18 +283,7 @@ describe("searchTopRecipes", () => {
           { status: 200, headers: { "Content-Type": "application/json" } }
         );
       }
-      return new Response(
-        JSON.stringify({
-          organic: [
-            { title: "Random Blog", link: "https://example.com/carne-asada" },
-            {
-              title: "Classic Carne Asada Recipe - NYT Cooking",
-              link: "https://cooking.nytimes.com/recipes/1234-classic-carne-asada",
-            },
-          ],
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } }
-      );
+      return new Response("Not found", { status: 404 });
     });
 
     const result = await searchTopRecipes({
@@ -284,9 +294,12 @@ describe("searchTopRecipes", () => {
     });
 
     expect(result.ok).toBe(true);
+    expect(result.data?.recipes.some((r) => r.source.includes("NYT"))).toBe(false);
+    expect(result.data?.recipes[0].title).toBe("Classic Carne Asada");
     expect(result.data?.recipes[0].sourceUrl).toBe(
-      "https://cooking.nytimes.com/recipes/1234-classic-carne-asada"
+      "https://sallysbakingaddiction.com/classic-carne-asada/"
     );
+    expect(result.data?.recipes[0].originType).toBe("verified-web");
   });
 
   it("drops bare homepage sourceUrls from Gemini when Serper is unavailable", async () => {
@@ -667,9 +680,38 @@ describe("searchTopRecipes", () => {
     expect(result.data?.searchMeta?.strategy).toBe("web-extracted");
   });
 
-  it("infers chef-video and community-consensus originTypes in fallback lookup and skips generic sources", async () => {
+  it("infers chef-video originType from Stage 1 pool and skips generic sources", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
+      if (url.includes("google.serper.dev/search")) {
+        const body = JSON.parse(String(init?.body || "{}"));
+        const q = String(body.q || "");
+        if (q.includes("site:youtube.com")) {
+          return new Response(
+            JSON.stringify({
+              organic: [
+                {
+                  title: "Hyderabadi Irani Chai | Ranveer Brar",
+                  link: "https://www.youtube.com/watch?v=ranveer99",
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            organic: [
+              {
+                title: "Irani Chai Discussion : r/IndianFood",
+                link: "https://www.reddit.com/r/IndianFood/comments/abc/irani/",
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
       if (url.includes("generativelanguage.googleapis.com")) {
         return new Response(
           JSON.stringify({
@@ -703,35 +745,6 @@ describe("searchTopRecipes", () => {
         );
       }
 
-      if (url.includes("google.serper.dev/search")) {
-        const body = JSON.parse(String(init?.body || "{}"));
-        const q = String(body.q || "");
-        if (q.includes("Ranveer Brar")) {
-          return new Response(
-            JSON.stringify({
-              organic: [
-                {
-                  title: "Hyderabadi Irani Chai | Ranveer Brar",
-                  link: "https://www.youtube.com/watch?v=ranveer99",
-                },
-              ],
-            }),
-            { status: 200, headers: { "Content-Type": "application/json" } }
-          );
-        }
-        return new Response(
-          JSON.stringify({
-            organic: [
-              {
-                title: "Irani Chai Discussion : r/IndianFood",
-                link: "https://www.reddit.com/r/IndianFood/comments/abc/irani/",
-              },
-            ],
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } }
-        );
-      }
-
       return new Response("", { status: 404 });
     });
 
@@ -743,24 +756,32 @@ describe("searchTopRecipes", () => {
     });
 
     expect(result.ok).toBe(true);
-    expect(result.data?.recipes).toHaveLength(2);
+    expect(result.data?.recipes).toHaveLength(3);
     expect(result.data?.recipes[0].sourceUrl).toBe("https://www.youtube.com/watch?v=ranveer99");
     expect(result.data?.recipes[0].originType).toBe("chef-video");
 
-    // Generic source must not be attached to an unrelated Reddit/web link
+    // Generic source with unverified URL must remain editorial-curated with empty sourceUrl
     expect(result.data?.recipes[1].sourceUrl).toBe("");
     expect(result.data?.recipes[1].originType).toBe("editorial-curated");
+
+    // Unused Stage 1 Reddit result tops up under-filled batch cleanly
+    expect(result.data?.recipes[2].sourceUrl).toBe(
+      "https://www.reddit.com/r/IndianFood/comments/abc/irani/"
+    );
+    expect(result.data?.recipes[2].originType).toBe("community-consensus");
   });
 
-  it("calls gemini-3.5-flash-lite first and fails over immediately on 503 without sleeping", async () => {
+  it("calls gemini-4-hydrogen on LOW first and fails over immediately on 503 without sleeping", async () => {
     const geminiModelsCalled: string[] = [];
+    const requestBodies: any[] = [];
 
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.includes("generativelanguage.googleapis.com")) {
         const match = url.match(/models\/([^:]+):generateContent/);
         const modelId = match ? match[1] : "unknown";
         geminiModelsCalled.push(modelId);
+        requestBodies.push(JSON.parse(String(init?.body || "{}")));
 
         if (geminiModelsCalled.length === 1) {
           return new Response(
@@ -808,7 +829,9 @@ describe("searchTopRecipes", () => {
 
     expect(result.ok).toBe(true);
     expect(result.data?.recipes).toHaveLength(1);
-    expect(geminiModelsCalled).toEqual(["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]);
+    expect(geminiModelsCalled).toEqual(["gemini-4-hydrogen", "gemini-flash-latest"]);
+    expect(requestBodies[0].generationConfig.thinkingConfig).toEqual({ thinkingLevel: "LOW" });
+    expect(requestBodies[0].generationConfig.temperature).toBeUndefined();
     expect(elapsedMs).toBeLessThan(500);
   });
 
@@ -1147,7 +1170,7 @@ describe("searchTopRecipes", () => {
     expect(result.data?.recipes).toHaveLength(5);
     expect(result.data?.recipes[0].ingredients).toEqual([]);
     expect(result.data?.recipes[0].instructions).toEqual([]);
-    expect(result.data?.searchMeta?.modelUsed).toBe("gemini-3.5-flash-lite");
+    expect(result.data?.searchMeta?.modelUsed).toBe("gemini-4-hydrogen");
     expect(result.data?.searchMeta?.durationMs).toBeGreaterThanOrEqual(0);
     expect(result.data?.searchMeta?.timingsMs?.total).toBeGreaterThanOrEqual(0);
     expect(result.data?.searchMeta?.timingsMs?.web).toBeGreaterThanOrEqual(0);
@@ -1211,13 +1234,13 @@ describe("searchTopRecipes", () => {
 
     expect(result.ok).toBe(true);
     expect(result.data?.recipes).toHaveLength(1);
-    expect(modelsCalled).toEqual(["gemini-3.5-flash-lite", "gemini-3.5-flash-lite"]);
+    expect(modelsCalled).toEqual(["gemini-4-hydrogen", "gemini-4-hydrogen"]);
     expect(requestBodies[0].tools).toEqual([{ google_search: {} }]);
     expect(requestBodies[1].tools).toBeUndefined();
     expect(result.data?.searchMeta?.strategy).toBe("gemini-curated");
   });
 
-  it("skips post-Gemini resolveMissingSourceUrls when >= 3 curated cards already have verified URLs", async () => {
+  it("performs zero post-Gemini Serper URL lookups even when some curated cards lack URLs", async () => {
     const serperQueries: string[] = [];
 
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -1304,11 +1327,232 @@ describe("searchTopRecipes", () => {
     expect(result.ok).toBe(true);
     expect(result.data?.recipes).toHaveLength(4);
     expect(serperQueries.some((q) => q.includes("Martha Stewart"))).toBe(false);
-    expect(result.data?.searchMeta?.timingsMs?.urlResolve).toBeUndefined();
+    expect((result.data?.searchMeta?.timingsMs as any)?.urlResolve).toBeUndefined();
+  });
+
+  it("auto-discovers live replacement Gemini models on 404 and respects geminiModel env override", async () => {
+    resetDiscoveredGeminiModelsCache();
+    const calledUrls: string[] = [];
+
+    const discoveryFetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      calledUrls.push(url);
+
+      if (url.includes(":generateContent")) {
+        if (url.includes("models/gemini-5-helium:generateContent")) {
+          return new Response(
+            JSON.stringify({
+              candidates: [
+                {
+                  content: {
+                    parts: [
+                      {
+                        text: JSON.stringify({
+                          recipes: makeRecipePayload("Future-Proofed Chai"),
+                        }),
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        return new Response(
+          JSON.stringify({ error: { code: 404, message: "Model is no longer supported." } }),
+          { status: 404, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
+      if (url.includes("/v1beta/models")) {
+        return new Response(
+          JSON.stringify({
+            models: [
+              { name: "models/gemini-5-tts", supportedGenerationMethods: ["generateContent"] },
+              { name: "models/gemini-4-carbon", supportedGenerationMethods: ["generateContent"] },
+              { name: "models/gemini-5-helium", supportedGenerationMethods: ["generateContent"] },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
+      return new Response("Not found", { status: 404 });
+    });
+
+    const discoveredRes = await searchTopRecipes({
+      query: "irani chai",
+      geminiApiKey: "test-key",
+      fetchImpl: discoveryFetchMock as unknown as typeof fetch,
+    });
+
+    expect(discoveredRes.ok).toBe(true);
+    expect(discoveredRes.data?.recipes[0].title).toBe("Future-Proofed Chai");
+    expect(discoveredRes.data?.searchMeta?.modelUsed).toBe("gemini-5-helium");
+    expect(calledUrls.some((u) => u.includes("/v1beta/models?pageSize=100"))).toBe(true);
+
+    // Override check
+    const overrideModels: string[] = [];
+    const overrideFetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      const m = url.match(/models\/([^:]+):generateContent/);
+      if (m) overrideModels.push(m[1]);
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [{ text: JSON.stringify({ recipes: makeRecipePayload("Custom Model Chai") }) }],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    });
+
+    const overrideRes = await searchTopRecipes({
+      query: "irani chai",
+      geminiApiKey: "test-key",
+      geminiModel: "gemini-5-custom",
+      fetchImpl: overrideFetchMock as unknown as typeof fetch,
+    });
+
+    expect(overrideRes.ok).toBe(true);
+    expect(overrideModels[0]).toBe("gemini-5-custom");
+  });
+
+  it("strips ungrounded LLM ratings/reviewCounts and ungrounded URLs from search cards", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("google.serper.dev/search")) {
+        return new Response(
+          JSON.stringify({
+            organic: [
+              {
+                title: "Brown Butter Cookies - Sally's Baking Addiction",
+                link: "https://sallysbakingaddiction.com/brown-butter-cookies/",
+                snippet: "Soft cookies.",
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
+      if (url.includes("generativelanguage.googleapis.com")) {
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        recipes: [
+                          {
+                            ...makeRecipePayload("Card With Hallucinated Rating")[0],
+                            source: "Sally's Baking Addiction",
+                            sourceRef: "SRC-1",
+                            sourceUrl: "https://sallysbakingaddiction.com/brown-butter-cookies/",
+                            rating: 4.9,
+                            reviewCount: "9,999 reviews",
+                          },
+                          {
+                            ...makeRecipePayload("Card With Invented URL")[0],
+                            id: "2",
+                            source: "Invented Blog",
+                            sourceUrl: "https://invented-url.com/cookies",
+                            rating: 5.0,
+                            reviewCount: "1,234 reviews",
+                          },
+                        ],
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
+      return new Response("Not found", { status: 404 });
+    });
+
+    const result = await searchTopRecipes({
+      query: "brown butter cookies",
+      geminiApiKey: "test-key",
+      serperApiKey: "serper-key",
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.data?.recipes).toHaveLength(2);
+    expect(result.data?.recipes[0].rating).toBeUndefined();
+    expect(result.data?.recipes[0].reviewCount).toBeUndefined();
+    expect(result.data?.recipes[0].sourceUrl).toBe(
+      "https://sallysbakingaddiction.com/brown-butter-cookies/"
+    );
+    expect(result.data?.recipes[1].sourceUrl).toBe("");
+    expect(result.data?.recipes[1].rating).toBeUndefined();
+    expect(result.data?.recipes[1].originType).toBe("editorial-curated");
+  });
+
+  it("uses zero-wait deterministic failover to verified non-paywalled search candidates when Gemini fails", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("google.serper.dev/search")) {
+        return new Response(
+          JSON.stringify({
+            organic: [
+              {
+                title: "NYT Cookies - NYT Cooking",
+                link: "https://cooking.nytimes.com/recipes/100-nyt-cookies",
+              },
+              {
+                title: "Best Chocolate Chip Cookies - Broma Bakery",
+                link: "https://bromabakery.com/best-chocolate-chip-cookies/",
+                snippet: "Brown butter cookies.",
+                rating: 4.9,
+                ratingCount: 820,
+              },
+              {
+                title: "Soft Chocolate Chip Cookies - Handle the Heat",
+                link: "https://handletheheat.com/bakery-style-chocolate-chip-cookies/",
+                snippet: "Thick and chewy cookies.",
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
+      // Gemini fails on all models; open blogs return 503 during Tier 3 scrape window
+      return new Response("Service unavailable", { status: 503 });
+    });
+
+    const result = await searchTopRecipes({
+      query: "chocolate chip cookies",
+      geminiApiKey: "test-key",
+      serperApiKey: "serper-key",
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.data?.recipes).toHaveLength(2);
+    expect(result.data?.recipes.some((r) => r.sourceUrl?.includes("nytimes.com"))).toBe(false);
+    expect(result.data?.recipes[0].source).toBe("Broma Bakery");
+    expect(result.data?.recipes[0].rating).toBe(4.9);
+    expect(result.data?.recipes[0].cookingTime).toBe(0);
+    expect(result.data?.recipes[0].servings).toBe(0);
+    expect(result.data?.recipes[0].ingredients).toEqual([]);
   });
 
   describe("fetchRecipeDetails", () => {
-    it("extracts fast open blog JSON-LD directly without calling Gemini", async () => {
+    it("extracts fast open blog JSON-LD and hero image directly without calling Gemini", async () => {
       let geminiCalled = false;
       const blogHtml = `
         <html><head>
@@ -1317,6 +1561,7 @@ describe("searchTopRecipes", () => {
           "@context": "https://schema.org",
           "@type": "Recipe",
           "name": "Brown Butter Chocolate Chip Cookies",
+          "image": "https://sallysbakingaddiction.com/wp-content/uploads/bb-cookies.jpg",
           "totalTime": "PT35M",
           "recipeYield": "24 servings",
           "recipeIngredient": ["1 cup unsalted butter", "2.25 cups all-purpose flour"],
@@ -1354,10 +1599,14 @@ describe("searchTopRecipes", () => {
       expect(result.data?.detailSource).toBe("web-extracted");
       expect(result.data?.ingredients).toHaveLength(2);
       expect(result.data?.instructions).toHaveLength(2);
+      expect(result.data?.imageUrl).toBe(
+        "https://sallysbakingaddiction.com/wp-content/uploads/bb-cookies.jpg"
+      );
     });
 
-    it("skips paywalled URLs and falls back to Gemini when blog content is paywalled or non-Halal", async () => {
+    it("rejects paywalled URLs, preserves Halal-adapted verbatim blog scrapes, and extracts YouTube recipe descriptions", async () => {
       const scrapedUrls: string[] = [];
+      let geminiCalledForNonHalal = false;
 
       const nonHalalHtml = `
         <html><head>
@@ -1366,6 +1615,7 @@ describe("searchTopRecipes", () => {
           "@context": "https://schema.org",
           "@type": "Recipe",
           "name": "Bacon Carbonara",
+          "image": "https://sallysbakingaddiction.com/wp-content/uploads/carbonara-hero.jpg",
           "totalTime": "PT25M",
           "recipeYield": "4 servings",
           "recipeIngredient": ["4 slices pork bacon", "0.5 cup dry white wine", "1 lb spaghetti"],
@@ -1375,17 +1625,23 @@ describe("searchTopRecipes", () => {
         </head><body></body></html>
       `;
 
+      const ytWatchHtml = `<html><head><title>Hyderabadi Irani Chai | Ranveer Brar - YouTube</title></head><body>{"videoDetails":{"shortDescription":"Ingredients:\\n2 cups whole milk\\n3 tbsp Assam black tea\\n4 green cardamom pods\\n2 tbsp khoya\\n\\nMethod:\\n1. Simmer milk with khoya for 10 minutes.\\n2. Steep tea decoction under dum and combine."}}</body></html>`;
+
       const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input);
         if (url.includes("cooking.nytimes.com")) {
           scrapedUrls.push(url);
           return new Response("Forbidden", { status: 403 });
         }
-        if (url.includes("sallysbakingaddiction.com")) {
+        if (url.includes("sallysbakingaddiction.com/carbonara")) {
           scrapedUrls.push(url);
           return new Response(nonHalalHtml, { status: 200, headers: { "Content-Type": "text/html" } });
         }
+        if (url.includes("youtube.com/watch?v=irani123456")) {
+          return new Response(ytWatchHtml, { status: 200, headers: { "Content-Type": "text/html" } });
+        }
         if (url.includes("generativelanguage.googleapis.com")) {
+          geminiCalledForNonHalal = url.includes("carbonara");
           return new Response(
             JSON.stringify({
               candidates: [
@@ -1395,16 +1651,17 @@ describe("searchTopRecipes", () => {
                       {
                         text: JSON.stringify({
                           cookingTime: 25,
-                          servings: 4,
+                          servings: 2,
                           ingredients: [
-                            { name: "Beef bacon (Halal)", amount: 4, unit: "slices" },
-                            { name: "Spaghetti", amount: 1, unit: "lb" },
+                            { name: "Whole milk", amount: 2, unit: "cups" },
+                            { name: "Assam black tea", amount: 3, unit: "tbsp" },
+                            { name: "Green cardamom pods", amount: 4, unit: "" },
+                            { name: "Khoya", amount: 2, unit: "tbsp" },
                           ],
                           instructions: [
-                            "Crisp beef bacon in a skillet.",
-                            "Toss hot pasta with egg-cheese emulsion.",
+                            "Simmer milk with khoya for 10 minutes.",
+                            "Steep tea decoction under dum and combine.",
                           ],
-                          notes: "Adapted using smoky beef bacon instead of pork.",
                         }),
                       },
                     ],
@@ -1418,19 +1675,20 @@ describe("searchTopRecipes", () => {
         return new Response("Not found", { status: 404 });
       });
 
-      // Paywalled NYT URL skips scrape and uses Gemini directly
+      // 1. Paywalled NYT URL is rejected immediately with 422 and zero scraping
       const paywallRes = await fetchRecipeDetails({
         title: "NYT Brown Butter Chocolate Chip Cookies",
         source: "NYT Cooking",
         sourceUrl: "https://cooking.nytimes.com/recipes/123-brown-butter-cookies",
         geminiApiKey: "test-key",
+        serperApiKey: "serper-key",
         fetchImpl: fetchMock as unknown as typeof fetch,
       });
-      expect(paywallRes.ok).toBe(true);
-      expect(paywallRes.data?.detailSource).toBe("gemini-curated");
+      expect(paywallRes.ok).toBe(false);
+      expect(paywallRes.status).toBe(422);
       expect(scrapedUrls).toHaveLength(0);
 
-      // Non-Halal blog scrape falls back cleanly to Halal-adapted Gemini output
+      // 2. Non-Halal blog scrape preserves verbatim recipe adapted via applyHalalGuardrail & original hero image
       const nonHalalRes = await fetchRecipeDetails({
         title: "Classic Carbonara",
         source: "Open Food Blog",
@@ -1439,8 +1697,161 @@ describe("searchTopRecipes", () => {
         fetchImpl: fetchMock as unknown as typeof fetch,
       });
       expect(nonHalalRes.ok).toBe(true);
-      expect(nonHalalRes.data?.detailSource).toBe("gemini-curated");
-      expect(nonHalalRes.data?.ingredients[0].name).toContain("Beef bacon");
+      expect(nonHalalRes.data?.detailSource).toBe("web-extracted");
+      expect(geminiCalledForNonHalal).toBe(false);
+      expect(nonHalalRes.data?.ingredients[0].name).toContain("beef bacon");
+      expect(nonHalalRes.data?.imageUrl).toBe(
+        "https://sallysbakingaddiction.com/wp-content/uploads/carbonara-hero.jpg"
+      );
+
+      // 3. YouTube sourceUrl extracts video description and attaches i.ytimg.com thumbnail
+      const ytRes = await fetchRecipeDetails({
+        title: "Hyderabadi Irani Chai",
+        source: "Ranveer Brar (YouTube)",
+        sourceUrl: "https://www.youtube.com/watch?v=irani123456",
+        geminiApiKey: "test-key",
+        fetchImpl: fetchMock as unknown as typeof fetch,
+      });
+      expect(ytRes.ok).toBe(true);
+      expect(ytRes.data?.detailSource).toBe("page-extracted");
+      expect(ytRes.data?.ingredients).toHaveLength(4);
+      expect(ytRes.data?.imageUrl).toBe(
+        "https://i.ytimg.com/vi/irani123456/hqdefault.jpg"
+      );
+    });
+
+    it("rejects abbreviated Broma Bakery 4-ingredient Gemini responses & MAX_TOKENS truncation and retries cleanly", async () => {
+      const requestBodies: any[] = [];
+      let callCount = 0;
+
+      const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes("generativelanguage.googleapis.com")) {
+          callCount += 1;
+          requestBodies.push(JSON.parse(String(init?.body || "{}")));
+
+          // Call 1 (gemini-4-hydrogen): simulates truncated MAX_TOKENS -> rejected without parsing
+          if (callCount === 1) {
+            return new Response(
+              JSON.stringify({
+                candidates: [
+                  {
+                    finishReason: "MAX_TOKENS",
+                    content: {
+                      parts: [
+                        {
+                          text: JSON.stringify({
+                            ingredients: [
+                              { name: "Unsalted Butter", amount: 170, unit: "g" },
+                              { name: "All-purpose Flour", amount: 210, unit: "g" },
+                            ],
+                            instructions: ["Brown butter.", "Bake."],
+                          }),
+                        },
+                      ],
+                    },
+                  },
+                ],
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } }
+            );
+          }
+
+          // Call 2 (gemini-flash-latest): simulates incomplete 4-ingredient cookie output referencing missing ingredients
+          if (callCount === 2) {
+            return new Response(
+              JSON.stringify({
+                candidates: [
+                  {
+                    finishReason: "STOP",
+                    content: {
+                      parts: [
+                        {
+                          text: JSON.stringify({
+                            cookingTime: 25,
+                            servings: 12,
+                            ingredients: [
+                              { name: "Unsalted Butter", amount: 170, unit: "g" },
+                              { name: "All-purpose Flour", amount: 210, unit: "g" },
+                              { name: "Dark Brown Sugar", amount: 200, unit: "g" },
+                              { name: "Semi-sweet Chocolate", amount: 200, unit: "g" },
+                            ],
+                            instructions: [
+                              "Brown the unsalted butter in a skillet.",
+                              "Whisk dark brown sugar and granulated sugar with the brown butter, then beat in egg, egg yolk, and vanilla extract.",
+                              "Fold in all-purpose flour, baking soda, and salt, then fold in chopped chocolate.",
+                              "Scoop and bake at 350F until edges are golden.",
+                            ],
+                          }),
+                        },
+                      ],
+                    },
+                  },
+                ],
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } }
+            );
+          }
+
+          // Call 3 (corrective retry on gemini-flash-latest): returns all 9 ingredients
+          return new Response(
+            JSON.stringify({
+              candidates: [
+                {
+                  finishReason: "STOP",
+                  content: {
+                    parts: [
+                      {
+                        text: JSON.stringify({
+                          cookingTime: 91,
+                          servings: 15,
+                          ingredients: [
+                            { name: "Unsalted Butter", amount: 0.75, unit: "cup" },
+                            { name: "Dark Brown Sugar", amount: 1, unit: "cup" },
+                            { name: "Granulated Sugar", amount: 0.25, unit: "cup" },
+                            { name: "Egg", amount: 1, unit: "large" },
+                            { name: "Egg Yolk", amount: 1, unit: "large" },
+                            { name: "Vanilla Extract", amount: 1, unit: "tbsp" },
+                            { name: "All-purpose Flour", amount: 1.75, unit: "cups" },
+                            { name: "Baking Soda", amount: 0.75, unit: "tsp" },
+                            { name: "Salt", amount: 1, unit: "tsp" },
+                            { name: "Semi-sweet Chocolate Chips", amount: 1, unit: "cup" },
+                          ],
+                          instructions: [
+                            "Brown the unsalted butter in a skillet.",
+                            "Whisk dark brown sugar and granulated sugar with the brown butter, then beat in egg, egg yolk, and vanilla extract.",
+                            "Fold in all-purpose flour, baking soda, and salt, then fold in chocolate chips.",
+                            "Scoop and bake at 350F until edges are golden.",
+                          ],
+                        }),
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+
+        return new Response("Server error", { status: 500 });
+      });
+
+      const res = await fetchRecipeDetails({
+        title: "Best Chocolate Chip Cookies",
+        source: "Broma Bakery",
+        sourceUrl: "https://bromabakery.com/best-chocolate-chip-cookies/",
+        geminiApiKey: "test-key",
+        fetchImpl: fetchMock as unknown as typeof fetch,
+      });
+
+      expect(res.ok).toBe(true);
+      expect(callCount).toBe(3);
+      expect(requestBodies[0].generationConfig.maxOutputTokens).toBeUndefined();
+      expect(requestBodies[0].generationConfig.thinkingConfig).toEqual({ thinkingLevel: "LOW" });
+      expect(requestBodies[2].contents[0].parts[0].text).toContain("CORRECTION REQUIRED:");
+      expect(res.data?.ingredients).toHaveLength(10);
+      expect(res.data?.servings).toBe(15);
     });
   });
 });

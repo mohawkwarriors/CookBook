@@ -3,9 +3,12 @@ import {
   buildWebSearchQueries,
   canonicalizeRecipeUrl,
   cleanBaseRecipeQuery,
+  extractYouTubeThumbnailUrl,
   formatSourceFromUrl,
   isFastScrapeableRecipeUrl,
   isLikelyNonHalalRecipe,
+  isPaywalledRecipeUrl,
+  isPaywalledSourceName,
   isScrapeableRecipeUrl,
   normalizeRecipeCuisine,
   normalizeRecipeMealType,
@@ -38,7 +41,7 @@ describe("recipeSearchSources", () => {
     expect(pagedQueries[0].page).toBe(2);
   });
 
-  it("ranks regional culinary authorities above SEO shortcut blogs and blocks Jamie Oliver", () => {
+  it("ranks regional culinary authorities above SEO shortcut blogs and blocks Jamie Oliver & paywalls", () => {
     const regional = scoreWebCandidate(
       {
         url: "https://www.indianhealthyrecipes.com/irani-chai/",
@@ -81,9 +84,22 @@ describe("recipeSearchSources", () => {
       "all"
     );
 
+    const paywalled = scoreWebCandidate(
+      {
+        url: "https://cooking.nytimes.com/recipes/123-chai",
+        title: "NYT Cooking Chai",
+        snippet: "Rated 5 stars",
+        bucket: "web",
+        rating: 5,
+        ratingCount: 2000,
+      },
+      "all"
+    );
+
     expect(regional).toBeGreaterThan(seoShortcut);
     expect(persian).toBeGreaterThan(seoShortcut);
     expect(jamie).toBe(-1000);
+    expect(paywalled).toBe(-1000);
   });
 
   it("detects non-Halal pork/alcohol while permitting safe lookalikes and vinegars", () => {
@@ -143,6 +159,9 @@ describe("recipeSearchSources", () => {
     expect(formatSourceFromUrl("https://www.teaforturmeric.com/irani-chai/")).toBe(
       "Tea for Turmeric"
     );
+    expect(formatSourceFromUrl("https://bromabakery.com/best-chocolate-chip-cookies/")).toBe(
+      "Broma Bakery"
+    );
     expect(
       formatSourceFromUrl("https://www.reddit.com/r/IndianFood/comments/abc/irani_chai/")
     ).toBe("Reddit · r/IndianFood");
@@ -155,6 +174,7 @@ describe("recipeSearchSources", () => {
 
     expect(isScrapeableRecipeUrl("https://www.pinterest.com/pin/123")).toBe(false);
     expect(isScrapeableRecipeUrl("https://www.reddit.com/r/IndianFood/comments/1")).toBe(false);
+    expect(isScrapeableRecipeUrl("https://cooking.nytimes.com/recipes/123-cookies")).toBe(false);
     expect(isScrapeableRecipeUrl("https://www.indianhealthyrecipes.com/irani-chai/")).toBe(true);
 
     expect(normalizeRecipeCuisine("Hyderabadi")).toBe("Desi");
@@ -163,7 +183,24 @@ describe("recipeSearchSources", () => {
     expect(normalizeRecipeMealType("Beverage", "Irani Chai")).toBe("Drink");
   });
 
-  it("skips paywalled and bot-blocked domains in isFastScrapeableRecipeUrl while allowing open blogs", () => {
+  it("identifies paywalled recipe URLs and source names and filters them in searchWebResults", async () => {
+    expect(isPaywalledRecipeUrl("https://cooking.nytimes.com/recipes/123-brown-butter-cookies")).toBe(true);
+    expect(isPaywalledRecipeUrl("https://www.bonappetit.com/recipe/brown-butter-cookies")).toBe(true);
+    expect(isPaywalledRecipeUrl("https://www.americastestkitchen.com/recipes/1234-cookies")).toBe(true);
+    expect(isPaywalledRecipeUrl("https://www.177milkstreet.com/recipes/cookies")).toBe(true);
+    expect(isPaywalledRecipeUrl("https://www.wsj.com/articles/cookies-123")).toBe(true);
+
+    expect(isPaywalledRecipeUrl("https://bromabakery.com/best-chocolate-chip-cookies/")).toBe(false);
+    expect(isPaywalledRecipeUrl("https://sallysbakingaddiction.com/chewy-chocolate-chip-cookies/")).toBe(false);
+    expect(isPaywalledRecipeUrl("https://www.seriouseats.com/the-food-lab-best-chocolate-chip-cookie-recipe")).toBe(false);
+
+    expect(isPaywalledSourceName("NYT Cooking")).toBe(true);
+    expect(isPaywalledSourceName("America's Test Kitchen")).toBe(true);
+    expect(isPaywalledSourceName("Bon Appétit")).toBe(true);
+    expect(isPaywalledSourceName("Epicurious")).toBe(true);
+    expect(isPaywalledSourceName("Broma Bakery")).toBe(false);
+    expect(isPaywalledSourceName("Serious Eats")).toBe(false);
+
     expect(isFastScrapeableRecipeUrl("https://cooking.nytimes.com/recipes/123-brown-butter-cookies")).toBe(false);
     expect(isFastScrapeableRecipeUrl("https://www.bonappetit.com/recipe/brown-butter-cookies")).toBe(false);
     expect(isFastScrapeableRecipeUrl("https://www.seriouseats.com/the-food-lab-best-chocolate-chip-cookie-recipe")).toBe(false);
@@ -172,13 +209,39 @@ describe("recipeSearchSources", () => {
     expect(isFastScrapeableRecipeUrl("https://sallysbakingaddiction.com/chewy-chocolate-chip-cookies/")).toBe(true);
     expect(isFastScrapeableRecipeUrl("https://www.indianhealthyrecipes.com/irani-chai/")).toBe(true);
     expect(isFastScrapeableRecipeUrl("https://www.recipetineats.com/chocolate-chip-cookies/")).toBe(true);
-    expect(isFastScrapeableRecipeUrl("https://www.whiskaffair.com/irani-chai-recipe/")).toBe(true);
+    expect(isFastScrapeableRecipeUrl("https://bromabakery.com/best-chocolate-chip-cookies/")).toBe(true);
+
+    const serperMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          organic: [
+            { title: "NYT Cookies", link: "https://cooking.nytimes.com/recipes/101-cookies" },
+            { title: "BA Cookies", link: "https://www.bonappetit.com/recipe/cookies" },
+            { title: "ATK Cookies", link: "https://www.americastestkitchen.com/recipes/9-cookies" },
+            { title: "Milk Street", link: "https://www.177milkstreet.com/recipes/cookies" },
+            { title: "Broma Bakery Cookies", link: "https://bromabakery.com/best-chocolate-chip-cookies/" },
+            { title: "Sally's Cookies", link: "https://sallysbakingaddiction.com/cookies/" },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    );
+
+    const searchRes = await searchWebResults({
+      query: "chocolate chip cookies",
+      num: 10,
+      serperApiKey: "serper-key",
+      fetchImpl: serperMock as unknown as typeof fetch,
+    });
+    expect(searchRes.candidates.map((c) => c.url)).toEqual([
+      "https://bromabakery.com/best-chocolate-chip-cookies/",
+      "https://sallysbakingaddiction.com/cookies/",
+    ]);
   });
 
   it("enforces shared timeoutMs budget across Serper failure and Brave fallback", async () => {
     const calledProviders: string[] = [];
 
-    // 1. Slow Serper consumes most of the 600ms budget before failing -> Brave fallback skipped (<400ms remaining)
     const slowFailFetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.includes("google.serper.dev")) {
@@ -216,7 +279,6 @@ describe("recipeSearchSources", () => {
     expect(skippedRes.candidates).toHaveLength(0);
     expect(calledProviders).toEqual(["serper"]);
 
-    // 2. Fast Serper failure leaves sufficient budget -> Brave fallback runs and succeeds
     const fastFallbackFetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.includes("google.serper.dev")) {
@@ -251,5 +313,20 @@ describe("recipeSearchSources", () => {
     });
     expect(fallbackRes.provider).toBe("brave");
     expect(fallbackRes.candidates).toHaveLength(1);
+  });
+
+  it("extracts YouTube hqdefault thumbnails cleanly and rejects non-YouTube URLs", () => {
+    expect(
+      extractYouTubeThumbnailUrl("https://www.youtube.com/watch?v=dQw4w9WgXcQ&feature=share")
+    ).toBe("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg");
+    expect(extractYouTubeThumbnailUrl("https://youtu.be/abc123XYZ89?t=45")).toBe(
+      "https://i.ytimg.com/vi/abc123XYZ89/hqdefault.jpg"
+    );
+    expect(extractYouTubeThumbnailUrl("https://www.youtube.com/shorts/9bZkp7q19f0")).toBe(
+      "https://i.ytimg.com/vi/9bZkp7q19f0/hqdefault.jpg"
+    );
+    expect(extractYouTubeThumbnailUrl("https://sallysbakingaddiction.com/cookies/")).toBe("");
+    expect(extractYouTubeThumbnailUrl("not-a-url")).toBe("");
+    expect(extractYouTubeThumbnailUrl("https://www.youtube.com/watch?v=short")).toBe("");
   });
 });
