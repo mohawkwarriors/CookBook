@@ -432,6 +432,16 @@ export default function RecipeFormModal({
       name: i.name || "Ingredient",
       amount: Number.isFinite(i.amount) && i.amount >= 0 ? i.amount : 0,
       unit: i.unit || "",
+      ...(i.group ? { group: i.group } : {}),
+      ...(typeof i.gramAmount === "number" && Number.isFinite(i.gramAmount) && i.gramAmount > 0
+        ? { gramAmount: i.gramAmount }
+        : {}),
+      ...(typeof i.volumeAmount === "number" &&
+      Number.isFinite(i.volumeAmount) &&
+      i.volumeAmount > 0 &&
+      i.volumeUnit
+        ? { volumeAmount: i.volumeAmount, volumeUnit: i.volumeUnit }
+        : {}),
     }));
 
     const safeInstructions = topRecipe.instructions
@@ -484,6 +494,7 @@ export default function RecipeFormModal({
       imageUrl: resolvedImageUrl,
       sourceUrl: sanitizeHttpUrl(topRecipe.sourceUrl),
       notes: combinedNotes || "",
+      ...(topRecipe.defaultUnitSystem ? { defaultUnitSystem: topRecipe.defaultUnitSystem } : {}),
     };
 
     if (topRecipe.nutrition) {
@@ -539,6 +550,19 @@ export default function RecipeFormModal({
               name: String(ing?.name || ""),
               amount: Number.isFinite(ing?.amount) && ing.amount >= 0 ? ing.amount : 0,
               unit: String(ing?.unit || ""),
+              ...(ing?.group ? { group: String(ing.group) } : {}),
+              ...(typeof ing?.gramAmount === "number" &&
+              Number.isFinite(ing.gramAmount) &&
+              ing.gramAmount > 0
+                ? { gramAmount: ing.gramAmount }
+                : {}),
+              ...(typeof ing?.volumeAmount === "number" &&
+              Number.isFinite(ing.volumeAmount) &&
+              ing.volumeAmount > 0 &&
+              typeof ing?.volumeUnit === "string" &&
+              ing.volumeUnit.trim()
+                ? { volumeAmount: ing.volumeAmount, volumeUnit: ing.volumeUnit.trim() }
+                : {}),
             }))
           : [{ name: "", amount: 1, unit: "" }];
 

@@ -1,8 +1,16 @@
+export type MeasurementSystem = "volume" | "grams";
+
 export interface Ingredient {
   name: string;
   amount: number;
   unit: string;
   group?: string;
+  /** Pre-computed weight equivalent in grams for base recipe servings */
+  gramAmount?: number;
+  /** Pre-computed volume/US customary equivalent amount for base recipe servings */
+  volumeAmount?: number;
+  /** Pre-computed volume/US customary equivalent unit (e.g. "cup", "cups", "tbsp", "tsp", "oz", "lb") */
+  volumeUnit?: string;
 }
 
 export interface Recipe {
@@ -20,6 +28,8 @@ export interface Recipe {
   imageUrl?: string;
   sourceUrl?: string;
   notes?: string;
+  /** Original/source measurement system used as the recipe's default toggle state */
+  defaultUnitSystem?: MeasurementSystem;
   nutrition?: {
     calories: number;
     protein: number; // in grams

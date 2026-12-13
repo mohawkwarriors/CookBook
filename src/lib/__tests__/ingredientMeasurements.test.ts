@@ -1,0 +1,305 @@
+import { describe, expect, it } from "vitest";
+import type { Ingredient } from "../../types";
+import {
+  computeIngredientMeasurements,
+  detectDefaultUnitSystem,
+  enrichIngredientsMeasurements,
+  enrichRecipeMeasurements,
+  extractDualMeasurementFromName,
+  formatIngredientMeasurement,
+  getCleanIngredientDisplayName,
+} from "../ingredientMeasurements";
+
+describe("ingredientMeasurements", () => {
+  describe("extractDualMeasurementFromName", () => {
+    it("extracts author-provided gram parentheticals and cleans ingredient names", () => {
+      expect(extractDualMeasurementFromName("Unsalted Butter* (168g)", "cup")).toEqual({
+        cleanedName: "Unsalted Butter*",
+        gramAmount: 168,
+      });
+
+      expect(extractDualMeasurementFromName("Packed Light Brown Sugar (212g)", "cup")).toEqual({
+        cleanedName: "Packed Light Brown Sugar",
+        gramAmount: 212,
+      });
+
+      expect(extractDualMeasurementFromName("All-purpose Flour (220g)", "cup")).toEqual({
+        cleanedName: "All-purpose Flour",
+        gramAmount: 220,
+      });
+
+      expect(
+        extractDualMeasurementFromName(
+          "Semisweet or Bittersweet Chocolate Chips (or Roughly Chopped Chocolate) (210g)",
+          "cups"
+        )
+      ).toEqual({
+        cleanedName: "Semisweet or Bittersweet Chocolate Chips (or Roughly Chopped Chocolate)",
+        gramAmount: 210,
+      });
+    });
+
+    it("preserves component group tags while stripping redundant weight parentheticals", () => {
+      expect(extractDualMeasurementFromName("All-Purpose Flour (240g) (Cake)", "cups")).toEqual({
+        cleanedName: "All-Purpose Flour (Cake)",
+        gramAmount: 240,
+      });
+    });
+
+    it("extracts parenthetical volume when primary unit is grams", () => {
+      expect(extractDualMeasurementFromName("All-purpose Flour (1 3/4 cups)", "g")).toEqual({
+        cleanedName: "All-purpose Flour",
+        volumeAmount: 1.75,
+        volumeUnit: "cups",
+      });
+
+      expect(extractDualMeasurementFromName("Olive Oil (2 tbsp)", "g")).toEqual({
+        cleanedName: "Olive Oil",
+        volumeAmount: 2,
+        volumeUnit: "tbsp",
+      });
+
+      expect(extractDualMeasurementFromName("/ 125 ml orange juice", "cup")).toEqual({
+        cleanedName: "orange juice",
+      });
+
+      expect(extractDualMeasurementFromName("water (360 ml)", "cups")).toEqual({
+        cleanedName: "water",
+      });
+    });
+
+    it("preserves container sizes on cans/packages and fat ratios", () => {
+      expect(
+        extractDualMeasurementFromName("Chickpeas (15 oz), Drained and Rinsed", "can")
+      ).toEqual({
+        cleanedName: "Chickpeas (15 oz), Drained and Rinsed",
+      });
+
+      expect(
+        extractDualMeasurementFromName("Sweetened Condensed Milk (14 oz) (Milk Soak)", "can")
+      ).toEqual({
+        cleanedName: "Sweetened Condensed Milk (14 oz) (Milk Soak)",
+      });
+
+      expect(extractDualMeasurementFromName("Ground Beef (80/20)", "lb")).toEqual({
+        cleanedName: "Ground Beef (80/20)",
+      });
+    });
+  });
+
+  describe("detectDefaultUnitSystem", () => {
+    it("defaults to grams when original recipe primarily uses grams/kg", () => {
+      const focaccia: Ingredient[] = [
+        { name: "Bread Flour", amount: 500, unit: "g" },
+        { name: "Water", amount: 400, unit: "g" },
+        { name: "Extra Virgin Olive Oil", amount: 20, unit: "g" },
+        { name: "Instant Yeast", amount: 9, unit: "g" },
+        { name: "Salt", amount: 12, unit: "g" },
+      ];
+      expect(detectDefaultUnitSystem(focaccia)).toBe("grams");
+    });
+
+    it("defaults to volume for US customary recipes including lb/oz and dual-unit cup recipes", () => {
+      const cookies: Ingredient[] = [
+        { name: "Unsalted Butter* (168g)", amount: 0.75, unit: "cup" },
+        { name: "Packed Light Brown Sugar (212g)", amount: 1, unit: "cup" },
+        { name: "All-purpose Flour (220g)", amount: 1.75, unit: "cup" },
+        { name: "Baking Soda", amount: 0.75, unit: "teaspoon" },
+      ];
+      expect(detectDefaultUnitSystem(cookies)).toBe("volume");
+
+      const biryani: Ingredient[] = [
+        { name: "Basmati Rice (Rice)", amount: 2.5, unit: "cups" },
+        { name: "Water (Rice)", amount: 1500, unit: "ml" },
+        { name: "Cumin Seeds (Rice)", amount: 1, unit: "tsp" },
+        { name: "Milk (Rice)", amount: 0.5, unit: "cup" },
+        { name: "Plain Yogurt (Chicken)", amount: 1.5, unit: "tbsp" },
+      ];
+      expect(detectDefaultUnitSystem(biryani)).toBe("volume");
+    });
+  });
+
+  describe("computeIngredientMeasurements", () => {
+    it("uses culinary densities for flours, sugars, salts, spices, and fats", () => {
+      expect(
+        computeIngredientMeasurements({ name: "All-Purpose Flour (Cake)", amount: 1.5, unit: "cups" })
+          .gramAmount
+      ).toBe(180);
+
+      expect(
+        computeIngredientMeasurements({ name: "Granulated Sugar", amount: 1, unit: "cup" })
+          .gramAmount
+      ).toBe(200);
+
+      expect(
+        computeIngredientMeasurements({ name: "Fine Sea Salt", amount: 0.5, unit: "tsp" })
+          .gramAmount
+      ).toBe(3);
+
+      expect(
+        computeIngredientMeasurements({ name: "Kosher Salt", amount: 0.75, unit: "teaspoon" })
+          .gramAmount
+      ).toBe(3.5);
+
+      expect(
+        computeIngredientMeasurements({ name: "Ground Beef", amount: 1, unit: "lb" }).gramAmount
+      ).toBe(454);
+
+      expect(
+        computeIngredientMeasurements({ name: "Unsalted Butter", amount: 1, unit: "stick" })
+          .gramAmount
+      ).toBe(113);
+    });
+
+    it("prefers author-provided dual weight over generic density table", () => {
+      const result = computeIngredientMeasurements({
+        name: "All-purpose Flour (220g)",
+        amount: 1.75,
+        unit: "cup",
+      });
+      expect(result.gramAmount).toBe(220);
+      expect(result.cleanedName).toBe("All-purpose Flour");
+      expect(result.confidence).toBe("exact");
+    });
+
+    it("converts grams to clean culinary volume units and converts meats/pasta to US weight", () => {
+      const flour = computeIngredientMeasurements({ name: "Bread Flour", amount: 500, unit: "g" });
+      expect(flour.volumeUnit).toBe("cups");
+      expect(flour.volumeAmount).toBe(4);
+
+      const oil = computeIngredientMeasurements({
+        name: "Extra Virgin Olive Oil",
+        amount: 20,
+        unit: "g",
+      });
+      expect(oil.volumeUnit).toBe("tbsp");
+      expect(oil.volumeAmount).toBe(1.5);
+
+      const chicken = computeIngredientMeasurements({
+        name: "Boneless Chicken Thighs",
+        amount: 454,
+        unit: "g",
+      });
+      expect(chicken.volumeAmount).toBe(1);
+      expect(chicken.volumeUnit).toBe("lb");
+
+      const pasta = computeIngredientMeasurements({
+        name: "Spaghetti",
+        amount: 227,
+        unit: "g",
+      });
+      expect(pasta.volumeAmount).toBe(8);
+      expect(pasta.volumeUnit).toBe("oz");
+    });
+
+    it("keeps whole produce counts, eggs, cans, qualitative units, and header rows unconvertible", () => {
+      const cases: Ingredient[] = [
+        { name: "Potatoes, Peeled", amount: 3, unit: "medium" },
+        { name: "Onion, Finely Diced", amount: 0.5, unit: "medium" },
+        { name: "Eggs, Separated", amount: 6, unit: "large" },
+        { name: "Chickpeas (15 oz), Drained", amount: 1, unit: "can" },
+        { name: "Salt", amount: 0, unit: "to taste" },
+        { name: "Dough:", amount: 0, unit: "" },
+      ];
+      for (const ing of cases) {
+        const res = computeIngredientMeasurements(ing);
+        expect(res.confidence).toBe("unconvertible");
+        expect(res.gramAmount).toBeUndefined();
+        expect(res.volumeAmount).toBeUndefined();
+      }
+    });
+  });
+
+  describe("formatIngredientMeasurement & scaling", () => {
+    it("formats Cups as fractions for non-whole numbers and Grams with decimal points", () => {
+      const { recipe } = enrichRecipeMeasurements({
+        defaultUnitSystem: undefined,
+        ingredients: [
+          { name: "Unsalted Butter* (168g)", amount: 0.75, unit: "cup" },
+          { name: "All-purpose Flour (220g)", amount: 1.75, unit: "cup" },
+          { name: "Granulated Sugar", amount: 0.33, unit: "cup" },
+          { name: "Baking Soda", amount: 0.75, unit: "teaspoon" },
+          { name: "Potatoes, Peeled", amount: 3, unit: "medium" },
+          { name: "Salt", amount: 0, unit: "to taste" },
+        ],
+      });
+
+      expect(recipe.defaultUnitSystem).toBe("volume");
+      expect(recipe.ingredients[0].name).toBe("Unsalted Butter*");
+      expect(recipe.ingredients[1].name).toBe("All-purpose Flour");
+
+      // 1x scaling — Cups uses fractions, Grams uses decimals
+      expect(formatIngredientMeasurement(recipe.ingredients[0], "volume", 1)).toBe("¾ cup");
+      expect(formatIngredientMeasurement(recipe.ingredients[1], "volume", 1)).toBe("1¾ cups");
+      expect(formatIngredientMeasurement(recipe.ingredients[2], "volume", 1)).toBe("⅓ cup");
+      expect(formatIngredientMeasurement(recipe.ingredients[3], "volume", 1)).toBe("¾ teaspoon");
+      expect(formatIngredientMeasurement(recipe.ingredients[0], "grams", 1)).toBe("168 g");
+      expect(formatIngredientMeasurement(recipe.ingredients[1], "grams", 1)).toBe("220 g");
+      expect(formatIngredientMeasurement(recipe.ingredients[3], "grams", 1)).toBe("3.5 g");
+      expect(formatIngredientMeasurement(recipe.ingredients[4], "grams", 1)).toBe("3 medium");
+      expect(formatIngredientMeasurement(recipe.ingredients[5], "grams", 1)).toBe("to taste");
+
+      // 2x scaling — Cups uses fractions with proper pluralization, Grams scales cleanly
+      expect(formatIngredientMeasurement(recipe.ingredients[1], "volume", 2)).toBe("3½ cups");
+      expect(formatIngredientMeasurement(recipe.ingredients[1], "grams", 2)).toBe("440 g");
+      expect(formatIngredientMeasurement(recipe.ingredients[4], "grams", 2)).toBe("6 medium");
+
+      // Grams-native recipe converted to Cups uses fractions
+      const { recipe: focaccia } = enrichRecipeMeasurements({
+        defaultUnitSystem: undefined,
+        ingredients: [
+          { name: "Bread Flour", amount: 450, unit: "g" },
+          { name: "Water", amount: 335, unit: "g" },
+          { name: "Extra Virgin Olive Oil", amount: 20, unit: "g" },
+          { name: "Salt", amount: 9, unit: "g" },
+        ],
+      });
+      expect(formatIngredientMeasurement(focaccia.ingredients[0], "volume", 1, "grams")).toBe("3½ cups");
+      expect(formatIngredientMeasurement(focaccia.ingredients[1], "volume", 1, "grams")).toBe("1⅓ cups");
+      expect(formatIngredientMeasurement(focaccia.ingredients[2], "volume", 1, "grams")).toBe("1½ tbsp");
+      expect(formatIngredientMeasurement(focaccia.ingredients[3], "volume", 1, "grams")).toBe("1½ tsp");
+    });
+
+    it("handles legacy un-migrated dual-unit ingredients defensively at render time", () => {
+      const legacy: Ingredient = { name: "All-purpose Flour (220g)", amount: 1.75, unit: "cup" };
+      expect(getCleanIngredientDisplayName(legacy)).toBe("All-purpose Flour");
+      expect(formatIngredientMeasurement(legacy, "volume", 1)).toBe("1¾ cups");
+      expect(formatIngredientMeasurement(legacy, "grams", 1)).toBe("220 g");
+      expect(formatIngredientMeasurement(legacy, "grams", 2)).toBe("440 g");
+    });
+  });
+
+  describe("edit invalidation & Firestore safety", () => {
+    it("reuses prior refined values for unchanged rows and recomputes edited rows", () => {
+      const previous: Ingredient[] = [
+        { name: "Specialty Flour", amount: 1, unit: "cup", gramAmount: 135 },
+        { name: "Granulated Sugar", amount: 1, unit: "cup", gramAmount: 200 },
+      ];
+      const edited: Ingredient[] = [
+        { name: "Specialty Flour", amount: 1, unit: "cup" }, // unchanged
+        { name: "Granulated Sugar", amount: 2, unit: "cups" }, // amount changed
+      ];
+
+      const { ingredients } = enrichIngredientsMeasurements(edited, {
+        previousIngredients: previous,
+      });
+
+      expect(ingredients[0].gramAmount).toBe(135); // preserved
+      expect(ingredients[1].gramAmount).toBe(400); // recomputed
+    });
+
+    it("never emits undefined properties (Firestore compatibility)", () => {
+      const { ingredients } = enrichIngredientsMeasurements([
+        { name: "Salt", amount: 0, unit: "to taste" },
+        { name: "Potatoes", amount: 3, unit: "medium" },
+        { name: "Flour", amount: 1, unit: "cup" },
+      ]);
+
+      for (const ing of ingredients) {
+        for (const [, value] of Object.entries(ing)) {
+          expect(value).not.toBeUndefined();
+        }
+      }
+    });
+  });
+});

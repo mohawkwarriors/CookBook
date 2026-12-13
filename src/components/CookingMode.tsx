@@ -15,17 +15,25 @@ import {
   Minimize2,
   Utensils,
 } from "lucide-react";
-import { Recipe } from "../types";
+import { Ingredient, MeasurementSystem, Recipe } from "../types";
 import { parseInstructionChapters, parseIngredientGroups } from "../lib/recipeComponents";
 import { ComputedSchedule, formatClockTime, formatDurationShort } from "../lib/stepScheduler";
 import { extractTimeInSeconds, formatTimerSeconds } from "../lib/stepTimer";
+import {
+  formatIngredientMeasurement,
+  getCleanIngredientDisplayName,
+  getRecipeDefaultUnitSystem,
+} from "../lib/ingredientMeasurements";
 import IngredientGroupCards from "./IngredientGroupCards";
+import UnitSystemToggle from "./UnitSystemToggle";
 import { useBodyScrollLock } from "../hooks/useBodyScrollLock";
 
 interface CookingModeProps {
   recipe: Recipe;
   servings: number;
   isOpen: boolean;
+  unitSystem?: MeasurementSystem;
+  onUnitSystemChange?: (system: MeasurementSystem) => void;
   completedSteps: Set<number>;
   completedIngredients: Set<number>;
   schedule?: ComputedSchedule | null;
@@ -75,6 +83,8 @@ export default function CookingMode({
   recipe,
   servings,
   isOpen,
+  unitSystem: controlledUnitSystem,
+  onUnitSystemChange,
   completedSteps,
   completedIngredients,
   schedule,
@@ -88,6 +98,19 @@ export default function CookingMode({
   const [collapsedIngredientGroups, setCollapsedIngredientGroups] = useState<Set<string>>(new Set());
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isFinished, setIsFinished] = useState(false);
+  const defaultUnitSystem = useMemo(
+    () => getRecipeDefaultUnitSystem(recipe),
+    [recipe]
+  );
+  const [internalUnitSystem, setInternalUnitSystem] = useState<MeasurementSystem>(defaultUnitSystem);
+  const unitSystem = controlledUnitSystem ?? internalUnitSystem;
+  const setUnitSystem = (next: MeasurementSystem) => {
+    if (onUnitSystemChange) {
+      onUnitSystemChange(next);
+    } else {
+      setInternalUnitSystem(next);
+    }
+  };
 
   const overlayRef = useRef<HTMLDivElement>(null);
   const stageScrollRef = useRef<HTMLDivElement>(null);
@@ -105,6 +128,7 @@ export default function CookingMode({
     setCurrentStep(0);
     setIsFinished(false);
     setShowIngredients(false);
+    setInternalUnitSystem(getRecipeDefaultUnitSystem(recipe));
   }, [recipe.id]);
 
   useEffect(() => {
@@ -407,6 +431,8 @@ export default function CookingMode({
     const scaled = amount * scaleRatio;
     return parseFloat(scaled.toFixed(2)).toString();
   };
+  const formatIngredientQty = (ing: Ingredient) =>
+    formatIngredientMeasurement(ing, unitSystem, scaleRatio, defaultUnitSystem);
 
   const progressPercent = isFinished ? 100 : Math.round(((currentStep + 1) / Math.max(totalSteps, 1)) * 100);
 
@@ -611,7 +637,8 @@ export default function CookingMode({
                     <div className="flex flex-col sm:flex-row sm:flex-wrap gap-2.5 sm:gap-2">
                       {stepIngredients.map(({ ing, idx, displayName }) => {
                         const done = completedIngredients.has(idx);
-                        const qtyText = [formatAmount(ing.amount), ing.unit].filter(Boolean).join(" ");
+                        const qtyText = formatIngredientQty(ing);
+                        const cleanLabel = getCleanIngredientDisplayName(ing, displayName);
                         return (
                           <button
                             key={idx}
@@ -632,7 +659,7 @@ export default function CookingMode({
                               >
                                 {done && <Check className="w-3 h-3 sm:w-2.5 sm:h-2.5" strokeWidth={3} />}
                               </span>
-                              <span className="font-medium min-w-0 break-words">{displayName}</span>
+                              <span className="font-medium min-w-0 break-words">{cleanLabel}</span>
                             </span>
                             {qtyText && (
                               <span className="font-mono text-sm sm:text-xs leading-snug mt-[1px] text-muted-foreground tabular-nums whitespace-nowrap shrink-0 text-right">
@@ -862,45 +889,58 @@ export default function CookingMode({
               transition={{ type: "spring", damping: 30, stiffness: 320 }}
               className="relative w-full max-w-md bg-background border-l border-border h-full shadow-2xl flex flex-col z-10 pt-safe outline-none"
             >
-              <div className="min-h-14 sm:min-h-16 py-2 px-5 border-b border-border flex items-center justify-between gap-2 shrink-0">
-                <div className="min-w-0">
-                  <h3 className="text-sm font-semibold text-foreground">All Ingredients</h3>
-                  <p className="text-xs text-muted-foreground">
-                    Scaled for {servings} {servings === 1 ? "serving" : "servings"}
-                  </p>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  {parsedIngredients.isGrouped && (
+              <div className="min-h-14 sm:min-h-16 py-2.5 px-5 border-b border-border space-y-2.5 shrink-0">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-semibold text-foreground">All Ingredients</h3>
+                    <p className="text-xs text-muted-foreground">
+                      Scaled for {servings} {servings === 1 ? "serving" : "servings"}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {parsedIngredients.isGrouped && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (
+                            collapsedIngredientGroups.size ===
+                            parsedIngredients.groups.length
+                          ) {
+                            setCollapsedIngredientGroups(new Set());
+                          } else {
+                            setCollapsedIngredientGroups(
+                              new Set(parsedIngredients.groups.map((g) => g.id))
+                            );
+                          }
+                        }}
+                        className="text-xs font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer px-2.5 py-2 rounded-full hover:bg-secondary"
+                      >
+                        {collapsedIngredientGroups.size ===
+                        parsedIngredients.groups.length
+                          ? "Expand all"
+                          : "Collapse all"}
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() => {
-                        if (
-                          collapsedIngredientGroups.size ===
-                          parsedIngredients.groups.length
-                        ) {
-                          setCollapsedIngredientGroups(new Set());
-                        } else {
-                          setCollapsedIngredientGroups(
-                            new Set(parsedIngredients.groups.map((g) => g.id))
-                          );
-                        }
-                      }}
-                      className="text-xs font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer px-2.5 py-2 rounded-full hover:bg-secondary"
+                      onClick={() => setShowIngredients(false)}
+                      className="w-9 h-9 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary cursor-pointer"
+                      aria-label="Close ingredients"
                     >
-                      {collapsedIngredientGroups.size ===
-                      parsedIngredients.groups.length
-                        ? "Expand all"
-                        : "Collapse all"}
+                      <X className="w-4 h-4" />
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setShowIngredients(false)}
-                    className="w-9 h-9 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary cursor-pointer"
-                    aria-label="Close ingredients"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
+                  </div>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <UnitSystemToggle
+                    value={unitSystem}
+                    onChange={setUnitSystem}
+                    defaultSystem={defaultUnitSystem}
+                    size="sm"
+                  />
+                  <span className="text-[11px] font-mono tabular-nums text-muted-foreground">
+                    {completedIngredients.size} / {recipe.ingredients.length} checked
+                  </span>
                 </div>
               </div>
 
@@ -912,7 +952,8 @@ export default function CookingMode({
                     displayName: string
                   ) => {
                     const isDone = completedIngredients.has(idx);
-                    const qtyText = [formatAmount(ing.amount), ing.unit].filter(Boolean).join(" ");
+                    const qtyText = formatIngredientQty(ing);
+                    const cleanLabel = getCleanIngredientDisplayName(ing, displayName);
                     return (
                       <li key={idx}>
                         <button
@@ -932,7 +973,7 @@ export default function CookingMode({
                               {isDone && <Check className="w-3 h-3 sm:w-2.5 sm:h-2.5" strokeWidth={3} />}
                             </span>
                             <span className={`text-[15px] sm:text-sm leading-snug break-words ${isDone ? "line-through text-muted-foreground" : "text-foreground"}`}>
-                              {displayName}
+                              {cleanLabel}
                             </span>
                           </span>
                           {qtyText && (
@@ -971,6 +1012,8 @@ export default function CookingMode({
                         }}
                         onToggleIngredient={onToggleIngredientComplete}
                         formatAmount={formatAmount}
+                        formatIngredientQty={formatIngredientQty}
+                        formatDisplayName={(name, ing) => getCleanIngredientDisplayName(ing, name)}
                         compact={true}
                       />
                     </div>

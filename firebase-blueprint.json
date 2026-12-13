@@ -17,6 +17,7 @@
         "notes": { "type": "string", "description": "Chef tips and variations" },
         "nutrition": { "type": "object", "description": "Nutritional breakdown" },
         "sourceUrl": { "type": "string", "description": "Source attribution link" },
+        "defaultUnitSystem": { "type": "string", "description": "Original/default measurement system: volume or grams" },
         "createdAt": { "type": "string", "description": "ISO timestamp of creation" }
       },
       "required": ["title", "cuisine", "mealType", "cookingTime", "servings", "ingredients", "instructions"]

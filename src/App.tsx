@@ -40,6 +40,11 @@ import {
 } from "./lib/slugs";
 import { buildWeightedRecipeSearchIndex, scoreRecipeSearchMatch } from "./lib/recipeSearch";
 import {
+  enrichRecipeMeasurements,
+  sanitizeIngredientForStorage,
+} from "./lib/ingredientMeasurements";
+import { enrichRecipeMeasurementsWithAI } from "./lib/ingredientMeasurementsClient";
+import {
   BookOpen,
   Plus,
   Search,
@@ -65,6 +70,7 @@ import {
   Loader2,
   Link2,
   Sparkles,
+  Scale,
 } from "lucide-react";
 
 const MealPlanner = lazyWithRetry(() => import("./components/MealPlanner"), "meal-planner");
@@ -116,15 +122,7 @@ function readCachedRecipes(): Recipe[] | null {
       }
       const cleanIngredients = (r as any).ingredients
         .filter((ing: any) => Boolean(ing) && typeof ing === "object" && typeof ing.name === "string")
-        .map((ing: any) => ({
-          ...ing,
-          name: ing.name,
-          amount:
-            typeof ing.amount === "number" && Number.isFinite(ing.amount) && ing.amount >= 0
-              ? ing.amount
-              : 0,
-          unit: typeof ing.unit === "string" ? ing.unit : "",
-        }));
+        .map((ing: any) => sanitizeIngredientForStorage(ing));
       const cleanInstructions = (r as any).instructions.filter(
         (step: any): step is string => typeof step === "string"
       );
@@ -249,6 +247,8 @@ export default function App() {
   const [draftRecipe, setDraftRecipe] = useState<Recipe | null>(null);
   const [isSavingRecipe, setIsSavingRecipe] = useState(false);
   const [isBackfillingSlugs, setIsBackfillingSlugs] = useState(false);
+  const [isRegeneratingMeasurements, setIsRegeneratingMeasurements] = useState(false);
+  const [regenProgress, setRegenProgress] = useState<string | null>(null);
   const returnTargetRef = useRef<{ scrollY: number; recipeId?: string } | null>(null);
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
   const [isAdminPanelOpen, setIsAdminPanelOpen] = useState(false);
@@ -615,7 +615,10 @@ export default function App() {
 
         for (const item of imported) {
           if (item && item.title && !currentTitles.has(item.title.trim().toLowerCase())) {
-            const { id: _id, ...cleanItem } = item;
+            const { id: _id, ...rawItem } = item;
+            const cleanItem = Array.isArray(rawItem.ingredients)
+              ? enrichRecipeMeasurements(rawItem as Recipe).recipe
+              : rawItem;
             const slug =
               typeof cleanItem.slug === "string" && cleanItem.slug.trim()
                 ? generateUniqueSlug(cleanItem.slug, runningSlugItems)
@@ -699,7 +702,10 @@ export default function App() {
           title: r.title,
         }));
         for (const item of missing) {
-          const { id, ...cleanItem } = item;
+          const { id, ...rawItem } = item;
+          const cleanItem = Array.isArray(rawItem.ingredients)
+            ? enrichRecipeMeasurements(rawItem as Recipe).recipe
+            : rawItem;
           const slug = generateUniqueSlug(cleanItem.title, runningSlugItems);
           await addDoc(collection(db, "recipes"), {
             ...cleanItem,
@@ -765,6 +771,71 @@ export default function App() {
       setAdminFeedback("Slug backfill error: " + String(err));
     } finally {
       setIsBackfillingSlugs(false);
+    }
+  };
+
+  const handleRegenerateMeasurements = async () => {
+    if (recipes.length === 0) {
+      setAdminFeedback("No recipes found to regenerate.");
+      return;
+    }
+    setIsRegeneratingMeasurements(true);
+    setRegenProgress(`0 / ${recipes.length}`);
+    try {
+      const enrichedRecipes: Recipe[] = [];
+      let gramsDefaultCount = 0;
+      let cupsDefaultCount = 0;
+
+      for (let i = 0; i < recipes.length; i++) {
+        const current = recipes[i];
+        setRegenProgress(`${i + 1} / ${recipes.length}`);
+        const enriched = await enrichRecipeMeasurementsWithAI(current, {
+          forceRecompute: true,
+          timeoutMs: 4_000,
+        });
+        enrichedRecipes.push(enriched);
+        if (enriched.defaultUnitSystem === "grams") gramsDefaultCount += 1;
+        else cupsDefaultCount += 1;
+      }
+
+      if (isUsingLocalStorage) {
+        setRecipes(enrichedRecipes);
+        try {
+          localStorage.setItem("zest_recipes", JSON.stringify(enrichedRecipes));
+        } catch {}
+        setAdminFeedback(
+          `Regenerated Cups & Gram units for ${enrichedRecipes.length} local recipe(s) (${gramsDefaultCount} default to Grams, ${cupsDefaultCount} default to Cups).`
+        );
+        return;
+      }
+
+      const CHUNK_SIZE = 450;
+      let updatedCount = 0;
+      const withIds = enrichedRecipes.filter(
+        (r): r is Recipe & { id: string } => Boolean(r.id)
+      );
+
+      for (let i = 0; i < withIds.length; i += CHUNK_SIZE) {
+        const chunk = withIds.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        for (const recipe of chunk) {
+          batch.update(doc(db, "recipes", recipe.id), {
+            ingredients: recipe.ingredients,
+            defaultUnitSystem: recipe.defaultUnitSystem ?? "volume",
+          });
+          updatedCount += 1;
+        }
+        await batch.commit();
+      }
+
+      setAdminFeedback(
+        `Regenerated Cups & Gram units for ${updatedCount} recipe(s) (${gramsDefaultCount} default to Grams, ${cupsDefaultCount} default to Cups).`
+      );
+    } catch (err) {
+      setAdminFeedback("Measurement regeneration error: " + String(err));
+    } finally {
+      setIsRegeneratingMeasurements(false);
+      setRegenProgress(null);
     }
   };
 
@@ -944,14 +1015,18 @@ export default function App() {
 
   const handleSaveRecipe = async (recipeData: Omit<Recipe, "id" | "createdAt">): Promise<string | undefined> => {
     let savedId: string | undefined = editingRecipe?.id;
+    // Automatically compute Cups/Grams conversions, clean dual-unit names, and detect default unit system
+    const enrichedRecipeData = await enrichRecipeMeasurementsWithAI(recipeData, {
+      previousIngredients: editingRecipe?.id ? editingRecipe.ingredients : undefined,
+    });
     // Keep existing slug immutable on edit so shared links never break; generate once for new/legacy recipes
     const resolvedSlug =
       editingRecipe && editingRecipe.id
         ? editingRecipe.slug?.trim().toLowerCase() ||
-          generateUniqueSlug(recipeData.title, recipes, editingRecipe.id)
-        : generateUniqueSlug(recipeData.title, recipes);
+          generateUniqueSlug(enrichedRecipeData.title, recipes, editingRecipe.id)
+        : generateUniqueSlug(enrichedRecipeData.title, recipes);
     const dataWithSlug: Omit<Recipe, "id" | "createdAt"> = {
-      ...recipeData,
+      ...enrichedRecipeData,
       slug: resolvedSlug,
     };
 
@@ -2684,6 +2759,21 @@ export default function App() {
                     </span>
                     <span className="text-muted-foreground">
                       {isBackfillingSlugs ? "Saving..." : "Run"}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleRegenerateMeasurements}
+                    disabled={isRegeneratingMeasurements}
+                    className="w-full flex items-center justify-between p-3 rounded-xl border border-border bg-background hover:bg-secondary/60 transition-colors text-xs font-medium text-foreground cursor-pointer disabled:opacity-50"
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Scale className={`w-4 h-4 text-muted-foreground ${isRegeneratingMeasurements ? "animate-pulse" : ""}`} />
+                      <span>Regenerate Cups &amp; Gram Units</span>
+                    </span>
+                    <span className="text-muted-foreground tabular-nums">
+                      {isRegeneratingMeasurements ? regenProgress || "Running..." : "Run"}
                     </span>
                   </button>
                 </div>

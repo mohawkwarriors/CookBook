@@ -1,5 +1,6 @@
 import type { Ingredient, Recipe } from "../types";
 import { stripWebsiteSourceNotes } from "./recipeNotes";
+import { enrichRecipeMeasurements } from "./ingredientMeasurements";
 import {
   buildGeminiModelChain,
   discoverLiveGeminiModels,
@@ -1403,7 +1404,7 @@ function finalizeRecipe(
     recipe.nutrition = partial.nutrition;
   }
 
-  return applyHalalGuardrail(recipe);
+  return enrichRecipeMeasurements(applyHalalGuardrail(recipe)).recipe;
 }
 
 function extractFromJsonLd(html: string, pageUrl: string): ParsedRecipeData | null {

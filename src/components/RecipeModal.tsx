@@ -17,18 +17,24 @@ import {
   Bookmark,
   Share2,
 } from "lucide-react";
-import { Recipe, MealPlanEntry } from "../types";
+import { Recipe, MealPlanEntry, MeasurementSystem, Ingredient } from "../types";
 import { formatLocalDateKey } from "../lib/dateKeys";
 import InstructionStep from "./InstructionStep";
 import RecipeIcon from "./RecipeIcon";
 import StepScheduleBar from "./StepScheduleBar";
 import IngredientGroupCards from "./IngredientGroupCards";
+import UnitSystemToggle from "./UnitSystemToggle";
 import { lazyWithRetry, ViewErrorBoundary } from "../lib/lazyWithRetry";
 
 const CookingMode = lazyWithRetry(() => import("./CookingMode"), "cooking-mode");
 import { formatTime, getMealTypeColor } from "../lib/utils";
 import { parseInstructionChapters, parseIngredientGroups } from "../lib/recipeComponents";
 import { parseDisplayNotes } from "../lib/recipeNotes";
+import {
+  formatIngredientMeasurement,
+  getCleanIngredientDisplayName,
+  getRecipeDefaultUnitSystem,
+} from "../lib/ingredientMeasurements";
 import {
   StepBlockItem,
   InstructionBlock,
@@ -88,6 +94,7 @@ export default function RecipeModal({
   onAddToCalendar,
 }: RecipeModalProps) {
   const [servings, setServings] = useState<number>(4);
+  const [unitSystem, setUnitSystem] = useState<MeasurementSystem>("volume");
   const [plannerDate, setPlannerDate] = useState("");
   const [plannerMeal, setPlannerMeal] = useState<"Breakfast" | "Lunch" | "Dinner" | "Snack">("Dinner");
   const [showPlannerBar, setShowPlannerBar] = useState(false);
@@ -276,6 +283,7 @@ export default function RecipeModal({
   useEffect(() => {
     if (recipe && isOpen) {
       setServings(recipe.servings || 4);
+      setUnitSystem(getRecipeDefaultUnitSystem(recipe));
       const todayStr = formatLocalDateKey(new Date());
       setPlannerDate(todayStr);
       setPlannedSuccess(false);
@@ -479,12 +487,22 @@ export default function RecipeModal({
   }, [isOpen, isCookingModeOpen, isSuspended, onClose]);
 
   const scaleRatio = servings / (recipe?.servings || 1);
+  const defaultUnitSystem = useMemo(
+    () => getRecipeDefaultUnitSystem(recipe),
+    [recipe]
+  );
 
   const formatAmount = (amount: number) => {
     if (!amount) return "";
     const scaled = amount * scaleRatio;
     return parseFloat(scaled.toFixed(2)).toString();
   };
+
+  const formatIngredientQty = (ing: Ingredient) =>
+    formatIngredientMeasurement(ing, unitSystem, scaleRatio, defaultUnitSystem);
+
+  const formatCleanIngredientName = (displayName: string, ing: Ingredient) =>
+    formatIngredientName(getCleanIngredientDisplayName(ing, displayName));
 
   const handlePlanMeal = async () => {
     if (!plannerDate || !recipe) return;
@@ -949,6 +967,43 @@ export default function RecipeModal({
                     </div>
                   </div>
 
+                  {!isIngredientsCollapsed && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 shrink-0 -mt-1.5 print:hidden">
+                      <UnitSystemToggle
+                        value={unitSystem}
+                        onChange={setUnitSystem}
+                        defaultSystem={defaultUnitSystem}
+                      />
+                      {parsedIngredients.isGrouped ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (
+                              collapsedIngredientGroups.size ===
+                              parsedIngredients.groups.length
+                            ) {
+                              setCollapsedIngredientGroups(new Set());
+                            } else {
+                              setCollapsedIngredientGroups(
+                                new Set(parsedIngredients.groups.map((g) => g.id))
+                              );
+                            }
+                          }}
+                          className="py-1 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                        >
+                          {collapsedIngredientGroups.size ===
+                          parsedIngredients.groups.length
+                            ? "Expand all"
+                            : "Collapse all"}
+                        </button>
+                      ) : (
+                        <span className="text-[11px] font-mono tabular-nums text-muted-foreground">
+                          {completedIngredients.size} / {recipe.ingredients.length} checked
+                        </span>
+                      )}
+                    </div>
+                  )}
+
                   {isIngredientsCollapsed && (
                     <p className="text-xs text-muted-foreground md:hidden -mt-2">
                       {recipe.ingredients.length} ingredients · {completedIngredients.size} checked
@@ -956,31 +1011,10 @@ export default function RecipeModal({
                   )}
 
                   {parsedIngredients.isGrouped && !isIngredientsCollapsed && (
-                    <div className="flex items-center justify-between gap-2 text-xs shrink-0 -mt-1">
+                    <div className="flex items-center justify-between gap-2 text-xs shrink-0 -mt-2">
                       <span className="font-mono tabular-nums text-muted-foreground">
                         {parsedIngredients.groups.length} sections · {completedIngredients.size} checked
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (
-                            collapsedIngredientGroups.size ===
-                            parsedIngredients.groups.length
-                          ) {
-                            setCollapsedIngredientGroups(new Set());
-                          } else {
-                            setCollapsedIngredientGroups(
-                              new Set(parsedIngredients.groups.map((g) => g.id))
-                            );
-                          }
-                        }}
-                        className="py-1.5 font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer print:hidden"
-                      >
-                        {collapsedIngredientGroups.size ===
-                        parsedIngredients.groups.length
-                          ? "Expand all"
-                          : "Collapse all"}
-                      </button>
                     </div>
                   )}
 
@@ -1008,7 +1042,7 @@ export default function RecipeModal({
                           displayName: string
                         ) => {
                           const isCompleted = completedIngredients.has(originalIdx);
-                          const qtyText = [formatAmount(ing.amount), ing.unit].filter(Boolean).join(" ");
+                          const qtyText = formatIngredientQty(ing);
                           return (
                             <li key={originalIdx}>
                               <button
@@ -1034,7 +1068,7 @@ export default function RecipeModal({
                                         : "text-foreground"
                                     }`}
                                   >
-                                    {formatIngredientName(displayName)}
+                                    {formatCleanIngredientName(displayName, ing)}
                                   </span>
                                 </span>
                                 {qtyText && (
@@ -1065,7 +1099,8 @@ export default function RecipeModal({
                             onToggleGroupCollapsed={toggleIngredientGroupCollapsed}
                             onToggleIngredient={toggleIngredientComplete}
                             formatAmount={formatAmount}
-                            formatDisplayName={formatIngredientName}
+                            formatIngredientQty={formatIngredientQty}
+                            formatDisplayName={formatCleanIngredientName}
                           />
                         );
                       })()}
@@ -1364,6 +1399,8 @@ export default function RecipeModal({
                   recipe={recipe}
                   servings={servings}
                   isOpen={isCookingModeOpen}
+                  unitSystem={unitSystem}
+                  onUnitSystemChange={setUnitSystem}
                   completedSteps={completedSteps}
                   completedIngredients={completedIngredients}
                   schedule={computedSchedule}

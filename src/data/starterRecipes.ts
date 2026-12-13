@@ -28,19 +28,19 @@ export const STARTER_RECIPES: Recipe[] = [
     "mealType": "Snack",
     "ingredients": [
       {
+        "name": "Potatoes, Peeled",
         "amount": 3,
-        "unit": "medium",
-        "name": "Potatoes, Peeled"
+        "unit": "medium"
       },
       {
-        "unit": "medium",
+        "name": "Onion, Finely Diced",
         "amount": 0.5,
-        "name": "Onion, Finely Diced"
+        "unit": "medium"
       },
       {
-        "unit": "as needed",
+        "name": "Fresh Cilantro, Chopped",
         "amount": 0,
-        "name": "Fresh Cilantro, Chopped"
+        "unit": "as needed"
       },
       {
         "name": "Fresh Mint Leaves",
@@ -48,9 +48,9 @@ export const STARTER_RECIPES: Recipe[] = [
         "unit": "as needed"
       },
       {
-        "unit": "whole",
+        "name": "Green Chili",
         "amount": 1,
-        "name": "Green Chili"
+        "unit": "whole"
       },
       {
         "name": "Cumin Powder (Zeera)",
@@ -58,44 +58,45 @@ export const STARTER_RECIPES: Recipe[] = [
         "unit": "to taste"
       },
       {
+        "name": "Coriander Powder (Dhaniya)",
         "amount": 0,
-        "unit": "to taste",
-        "name": "Coriander Powder (Dhaniya)"
+        "unit": "to taste"
       },
       {
         "name": "Chaat Masala",
-        "unit": "to taste",
-        "amount": 0
-      },
-      {
-        "unit": "to taste",
-        "name": "Red Pepper Flakes",
-        "amount": 0
-      },
-      {
         "amount": 0,
-        "unit": "to taste",
-        "name": "Salt"
+        "unit": "to taste"
       },
       {
-        "amount": 1,
+        "name": "Red Pepper Flakes",
+        "amount": 0,
+        "unit": "to taste"
+      },
+      {
+        "name": "Salt",
+        "amount": 0,
+        "unit": "to taste"
+      },
+      {
         "name": "Egg, Beaten (Coating)",
+        "amount": 1,
         "unit": "large"
       },
       {
-        "unit": "as needed",
         "name": "Breadcrumbs (Coating)",
-        "amount": 0
+        "amount": 0,
+        "unit": "as needed"
       },
       {
+        "name": "Cooking Oil",
         "amount": 0,
-        "unit": "for frying",
-        "name": "Cooking Oil"
+        "unit": "for frying"
       }
     ],
     "createdAt": "2026-11-23T12:00:00.000Z",
     "servings": 6,
-    "sourceUrl": ""
+    "sourceUrl": "",
+    "defaultUnitSystem": "volume"
   },
   {
     "id": "03-aush",
@@ -128,134 +129,149 @@ export const STARTER_RECIPES: Recipe[] = [
     "notes": "Break the spaghetti into shorter pieces before boiling if you prefer easier spoonfuls.\nDo not drain the noodle cooking water, as its starch gives the soup a rich, silky body.\nStore leftovers in an airtight container in the refrigerator for up to 3 days; thin with a little broth or water when reheating.",
     "ingredients": [
       {
-        "unit": "tbsp",
+        "name": "Olive Oil (Soup)",
         "amount": 2,
-        "name": "Olive Oil (Soup)"
+        "unit": "tbsp",
+        "gramAmount": 27
       },
       {
         "name": "Onion, Finely Chopped (Soup)",
-        "unit": "large",
-        "amount": 1
+        "amount": 1,
+        "unit": "large"
       },
       {
+        "name": "Ginger-Garlic Paste (Adrak Lassan) (Soup)",
+        "amount": 1,
         "unit": "tbsp",
-        "amount": 1,
-        "name": "Ginger-Garlic Paste (Adrak Lassan) (Soup)"
+        "gramAmount": 15
       },
       {
+        "name": "Ground Beef (Soup)",
+        "amount": 1,
         "unit": "lb",
-        "amount": 1,
-        "name": "Ground Beef (Soup)"
+        "gramAmount": 454
       },
       {
-        "amount": 1,
         "name": "Ground Coriander (Soup)",
-        "unit": "tsp"
-      },
-      {
-        "unit": "tsp",
         "amount": 1,
-        "name": "Ground Turmeric (Soup)"
+        "unit": "tsp",
+        "gramAmount": 2
       },
       {
+        "name": "Ground Turmeric (Soup)",
+        "amount": 1,
+        "unit": "tsp",
+        "gramAmount": 3
+      },
+      {
+        "name": "Ground Black Pepper (Soup)",
         "amount": 0.5,
         "unit": "tsp",
-        "name": "Ground Black Pepper (Soup)"
+        "gramAmount": 1
       },
       {
+        "name": "Paprika (Soup)",
         "amount": 1,
         "unit": "tsp",
-        "name": "Paprika (Soup)"
+        "gramAmount": 2.5
       },
       {
-        "unit": "to taste",
+        "name": "Salt (Soup)",
         "amount": 0,
-        "name": "Salt (Soup)"
+        "unit": "to taste"
       },
       {
-        "unit": "cups",
         "name": "Vegetable Broth (Soup)",
-        "amount": 4
+        "amount": 4,
+        "unit": "cups",
+        "gramAmount": 960
       },
       {
         "name": "Kidney Beans, Drained (Soup)",
-        "unit": "can",
-        "amount": 1
-      },
-      {
-        "name": "Chickpeas, Drained (Soup)",
-        "unit": "can",
-        "amount": 1
-      },
-      {
         "amount": 1,
-        "name": "Diced Tomatoes (Soup)",
         "unit": "can"
       },
       {
-        "unit": "tbsp",
-        "amount": 2,
-        "name": "Tomato Paste (Soup)"
+        "name": "Chickpeas, Drained (Soup)",
+        "amount": 1,
+        "unit": "can"
       },
       {
+        "name": "Diced Tomatoes (Soup)",
+        "amount": 1,
+        "unit": "can"
+      },
+      {
+        "name": "Tomato Paste (Soup)",
+        "amount": 2,
+        "unit": "tbsp",
+        "gramAmount": 33
+      },
+      {
+        "name": "Fresh Spinach, Chopped (Soup)",
         "amount": 2,
         "unit": "cups",
-        "name": "Fresh Spinach, Chopped (Soup)"
+        "gramAmount": 60
       },
       {
-        "amount": 0.5,
         "name": "Fresh Cilantro, Chopped (Soup)",
-        "unit": "cup"
+        "amount": 0.5,
+        "unit": "cup",
+        "gramAmount": 16
       },
       {
         "name": "Fresh Dill, Chopped (Soup)",
         "amount": 0.5,
-        "unit": "cup"
+        "unit": "cup",
+        "gramAmount": 16
       },
       {
         "name": "Spaghetti Noodles (Soup)",
+        "amount": 8,
         "unit": "oz",
-        "amount": 8
+        "gramAmount": 227
       },
       {
+        "name": "Water (Soup)",
         "amount": 0,
-        "unit": "as needed",
-        "name": "Water (Soup)"
+        "unit": "as needed"
       },
       {
-        "amount": 1,
         "name": "Plain Yogurt (Yogurt Sauce)",
-        "unit": "cup"
+        "amount": 1,
+        "unit": "cup",
+        "gramAmount": 245
       },
       {
-        "unit": "to taste",
+        "name": "Lemon Juice (Yogurt Sauce)",
         "amount": 0,
-        "name": "Lemon Juice (Yogurt Sauce)"
+        "unit": "to taste"
       },
       {
-        "unit": "to taste",
         "name": "Fresh Dill, Chopped (Yogurt Sauce)",
-        "amount": 0
+        "amount": 0,
+        "unit": "to taste"
       },
       {
-        "unit": "to taste",
         "name": "Dried Mint (Yogurt Sauce)",
-        "amount": 0
+        "amount": 0,
+        "unit": "to taste"
       },
       {
         "name": "Minced Garlic (Yogurt Sauce)",
-        "unit": "to taste",
-        "amount": 0
-      },
-      {
-        "unit": "to taste",
         "amount": 0,
-        "name": "Salt (Yogurt Sauce)"
+        "unit": "to taste"
       },
       {
-        "unit": "tbsp",
+        "name": "Salt (Yogurt Sauce)",
+        "amount": 0,
+        "unit": "to taste"
+      },
+      {
+        "name": "Olive Oil (Hot Garlic Oil)",
         "amount": 3,
-        "name": "Olive Oil (Hot Garlic Oil)"
+        "unit": "tbsp",
+        "gramAmount": 41
       },
       {
         "name": "Garlic, Thinly Sliced (Hot Garlic Oil)",
@@ -264,19 +280,20 @@ export const STARTER_RECIPES: Recipe[] = [
       },
       {
         "name": "Dried Mint, Crushed (Garnish)",
-        "unit": "for garnish",
-        "amount": 0
+        "amount": 0,
+        "unit": "for garnish"
       },
       {
-        "unit": "for garnish",
         "name": "Red Pepper Flakes (Garnish)",
-        "amount": 0
+        "amount": 0,
+        "unit": "for garnish"
       }
     ],
     "sourceUrl": "",
     "cuisine": "Persian",
     "createdAt": "2026-11-23T11:58:00.000Z",
-    "title": "Aush"
+    "title": "Aush",
+    "defaultUnitSystem": "volume"
   },
   {
     "id": "05-baked-sweet-potato-fries",
@@ -306,90 +323,100 @@ export const STARTER_RECIPES: Recipe[] = [
       {
         "name": "Sweet Potatoes, Scrubbed and Cut into Matchsticks",
         "amount": 2,
-        "unit": "lbs"
+        "unit": "lbs",
+        "gramAmount": 907
       },
       {
         "name": "Cornstarch",
+        "amount": 2,
         "unit": "tbsp",
-        "amount": 2
+        "gramAmount": 16
       },
       {
         "name": "Olive Oil or Avocado Oil",
         "amount": 3,
-        "unit": "tbsp"
+        "unit": "tbsp",
+        "gramAmount": 41
       },
       {
-        "unit": "tsp",
         "name": "Fine Sea Salt",
-        "amount": 0.5
+        "amount": 0.5,
+        "unit": "tsp",
+        "gramAmount": 3
       },
       {
-        "amount": 0.5,
         "name": "Garlic Powder, Optional",
-        "unit": "tsp"
+        "amount": 0.5,
+        "unit": "tsp",
+        "gramAmount": 1.5
       },
       {
         "name": "Smoked Paprika, Optional",
         "amount": 0.5,
-        "unit": "tsp"
+        "unit": "tsp",
+        "gramAmount": 1
       },
       {
         "name": "Black Pepper",
+        "amount": 0.25,
         "unit": "tsp",
-        "amount": 0.25
+        "gramAmount": 0.6
       }
     ],
     "sourceUrl": "https://cookieandkate.com/baked-sweet-potato-fries/",
-    "cuisine": "American"
+    "cuisine": "American",
+    "defaultUnitSystem": "volume"
   },
   {
     "id": "18-chicken-biryani",
     "servings": 8,
     "ingredients": [
       {
-        "unit": "whole",
         "name": "Whole Chicken, Cleaned and Cut into Pieces (Chicken)",
-        "amount": 1.5
-      },
-      {
-        "unit": "medium",
-        "amount": 2,
-        "name": "Onions, Sliced (Chicken)"
-      },
-      {
-        "unit": "tbsp",
         "amount": 1.5,
-        "name": "Ginger-Garlic Paste (Adrak Lassan) (Chicken)"
+        "unit": "whole"
       },
       {
+        "name": "Onions, Sliced (Chicken)",
+        "amount": 2,
+        "unit": "medium"
+      },
+      {
+        "name": "Ginger-Garlic Paste (Adrak Lassan) (Chicken)",
+        "amount": 1.5,
+        "unit": "tbsp",
+        "gramAmount": 23
+      },
+      {
+        "name": "Salt (Chicken)",
         "amount": 0,
-        "unit": "to taste",
-        "name": "Salt (Chicken)"
+        "unit": "to taste"
       },
       {
-        "unit": "packet",
+        "name": "Shan Sindhi Biryani Masala (Chicken)",
         "amount": 1,
-        "name": "Shan Sindhi Biryani Masala (Chicken)"
+        "unit": "packet"
       },
       {
         "name": "Tomatoes, Chopped (Chicken)",
-        "unit": "medium",
-        "amount": 2
+        "amount": 2,
+        "unit": "medium"
       },
       {
-        "unit": "bunch",
+        "name": "Fresh Cilantro (Dhaniya), Chopped (Chicken)",
         "amount": 1,
-        "name": "Fresh Cilantro (Dhaniya), Chopped (Chicken)"
+        "unit": "bunch"
       },
       {
+        "name": "Plain Yogurt (Chicken)",
         "amount": 1.5,
         "unit": "tbsp",
-        "name": "Plain Yogurt (Chicken)"
+        "gramAmount": 23
       },
       {
         "name": "Potatoes, Peeled and Cut (Chicken)",
-        "unit": "medium",
-        "amount": 3
+        "amount": 3,
+        "unit": "medium"
       },
       {
         "name": "Green Chili, Slit Lengthwise (Chicken)",
@@ -397,9 +424,9 @@ export const STARTER_RECIPES: Recipe[] = [
         "unit": "whole"
       },
       {
-        "unit": "as needed",
+        "name": "Cooking Oil (Chicken)",
         "amount": 0,
-        "name": "Cooking Oil (Chicken)"
+        "unit": "as needed"
       },
       {
         "name": "Onion, Sliced (Fried Onions)",
@@ -412,39 +439,45 @@ export const STARTER_RECIPES: Recipe[] = [
         "unit": "as needed"
       },
       {
-        "amount": 0.5,
         "name": "Green Chili, Slit Lengthwise, Optional (Fried Onions)",
+        "amount": 0.5,
         "unit": "whole"
       },
       {
         "name": "Basmati Rice (Rice)",
         "amount": 2.5,
-        "unit": "cups"
+        "unit": "cups",
+        "gramAmount": 475
       },
       {
         "name": "Water (Rice)",
         "amount": 1500,
-        "unit": "ml"
+        "unit": "ml",
+        "gramAmount": 1500,
+        "volumeAmount": 6.25,
+        "volumeUnit": "cups"
       },
       {
+        "name": "Cinnamon Stick (Rice)",
         "amount": 1,
-        "unit": "stick",
-        "name": "Cinnamon Stick (Rice)"
+        "unit": "stick"
       },
       {
         "name": "Cumin Seeds (Jeera) (Rice)",
+        "amount": 1,
         "unit": "tsp",
-        "amount": 1
+        "gramAmount": 2
       },
       {
+        "name": "Milk (Rice)",
         "amount": 0.5,
         "unit": "cup",
-        "name": "Milk (Rice)"
+        "gramAmount": 122
       },
       {
         "name": "Yellow Food Coloring (Rice)",
-        "unit": "as needed",
-        "amount": 0
+        "amount": 0,
+        "unit": "as needed"
       },
       {
         "name": "Salt (Rice)",
@@ -479,7 +512,8 @@ export const STARTER_RECIPES: Recipe[] = [
     ],
     "title": "Chicken Biryani",
     "cookingTime": 90,
-    "createdAt": "2026-11-23T11:43:00.000Z"
+    "createdAt": "2026-11-23T11:43:00.000Z",
+    "defaultUnitSystem": "volume"
   },
   {
     "id": "35-easy-smooth-hummus",
@@ -511,48 +545,56 @@ export const STARTER_RECIPES: Recipe[] = [
         "unit": "can"
       },
       {
-        "unit": "cup",
         "name": "Fresh Lemon Juice",
-        "amount": 0.25
-      },
-      {
-        "unit": "cup",
         "amount": 0.25,
-        "name": "Well-Stirred Tahini"
+        "unit": "cup",
+        "gramAmount": 61
       },
       {
-        "unit": "clove",
+        "name": "Well-Stirred Tahini",
+        "amount": 0.25,
+        "unit": "cup",
+        "gramAmount": 60
+      },
+      {
+        "name": "Garlic, Minced",
         "amount": 1,
-        "name": "Garlic, Minced"
+        "unit": "clove"
       },
       {
-        "amount": 2,
         "name": "Extra-Virgin Olive Oil, Plus Extra for Serving",
-        "unit": "tbsp"
+        "amount": 2,
+        "unit": "tbsp",
+        "gramAmount": 27
       },
       {
-        "unit": "tsp",
+        "name": "Ground Cumin",
         "amount": 0.5,
-        "name": "Ground Cumin"
+        "unit": "tsp",
+        "gramAmount": 1
       },
       {
         "name": "Fine Sea Salt",
+        "amount": 0.5,
         "unit": "tsp",
-        "amount": 0.5
+        "gramAmount": 3
       },
       {
-        "amount": 3,
         "name": "Cold Water or Chilled Aquafaba",
-        "unit": "tbsp"
+        "amount": 3,
+        "unit": "tbsp",
+        "gramAmount": 45
       },
       {
         "name": "Paprika or Sumac, Optional",
         "amount": 0.25,
-        "unit": "tsp"
+        "unit": "tsp",
+        "gramAmount": 0.6
       }
     ],
     "servings": 6,
-    "sourceUrl": "https://www.inspiredtaste.net/15938/easy-and-smooth-hummus-recipe/"
+    "sourceUrl": "https://www.inspiredtaste.net/15938/easy-and-smooth-hummus-recipe/",
+    "defaultUnitSystem": "volume"
   },
   {
     "id": "68-persian-saffron-chicken-skewers",
@@ -563,23 +605,24 @@ export const STARTER_RECIPES: Recipe[] = [
     "ingredients": [
       {
         "name": "Boneless Skinless Chicken Thighs, Cut into Pieces",
+        "amount": 1,
         "unit": "lb",
-        "amount": 1
+        "gramAmount": 454
       },
       {
-        "unit": "whole",
+        "name": "Lemon, Juiced",
         "amount": 1,
-        "name": "Lemon, Juiced"
+        "unit": "whole"
       },
       {
-        "amount": 1,
         "name": "Saffron Threads, Bloomed in Warm Water",
+        "amount": 1,
         "unit": "pinch"
       },
       {
-        "unit": "medium",
+        "name": "Red Onion, Quartered",
         "amount": 1,
-        "name": "Red Onion, Quartered"
+        "unit": "medium"
       },
       {
         "name": "Salt",
@@ -587,9 +630,9 @@ export const STARTER_RECIPES: Recipe[] = [
         "unit": "to taste"
       },
       {
-        "unit": "to taste",
+        "name": "Black Pepper",
         "amount": 0,
-        "name": "Black Pepper"
+        "unit": "to taste"
       }
     ],
     "sourceUrl": "",
@@ -610,7 +653,8 @@ export const STARTER_RECIPES: Recipe[] = [
       "calories": 250
     },
     "cuisine": "Persian",
-    "description": "Fragrant Joojeh-style baked chicken thigh skewers marinated in bloomed golden saffron, fresh lemon juice, and pureed red onion for melt-in-your-mouth tenderness."
+    "description": "Fragrant Joojeh-style baked chicken thigh skewers marinated in bloomed golden saffron, fresh lemon juice, and pureed red onion for melt-in-your-mouth tenderness.",
+    "defaultUnitSystem": "volume"
   },
   {
     "id": "79-tres-leches-cake",
@@ -642,76 +686,86 @@ export const STARTER_RECIPES: Recipe[] = [
     "notes": "Family tip: Consider making 1.5x the three-milk soak mixture if you prefer an extra-saturated tres leches cake.\nChilling overnight gives the sponge time to fully absorb all three milks for the richest flavor.\nStore covered in the refrigerator for up to 4 days.",
     "ingredients": [
       {
-        "unit": "cups",
+        "name": "All-Purpose Flour (Cake)",
         "amount": 1.5,
-        "name": "All-Purpose Flour (Cake)"
+        "unit": "cups",
+        "gramAmount": 180
       },
       {
-        "unit": "tsp",
         "name": "Baking Powder (Cake)",
-        "amount": 1.5
+        "amount": 1.5,
+        "unit": "tsp",
+        "gramAmount": 6
       },
       {
         "name": "Kosher Salt (Cake)",
         "amount": 0.5,
-        "unit": "tsp"
+        "unit": "tsp",
+        "gramAmount": 2.5
       },
       {
         "name": "Eggs, Separated (Cake)",
-        "unit": "large",
-        "amount": 6
+        "amount": 6,
+        "unit": "large"
       },
       {
         "name": "Granulated Sugar (Cake)",
+        "amount": 1,
         "unit": "cup",
-        "amount": 1
+        "gramAmount": 200
       },
       {
         "name": "Pure Vanilla Extract (Cake)",
         "amount": 1.5,
-        "unit": "tsp"
+        "unit": "tsp",
+        "gramAmount": 6.5
       },
       {
-        "unit": "cup",
+        "name": "Whole Milk (Cake)",
         "amount": 0.5,
-        "name": "Whole Milk (Cake)"
+        "unit": "cup",
+        "gramAmount": 122
       },
       {
         "name": "Sweetened Condensed Milk (14 oz) (Milk Soak)",
-        "unit": "can",
-        "amount": 1
+        "amount": 1,
+        "unit": "can"
       },
       {
         "name": "Evaporated Milk (12 oz) (Milk Soak)",
-        "unit": "can",
-        "amount": 1
+        "amount": 1,
+        "unit": "can"
       },
       {
-        "unit": "cup",
         "name": "Whole Milk (Milk Soak)",
-        "amount": 0.5
+        "amount": 0.5,
+        "unit": "cup",
+        "gramAmount": 122
       },
       {
+        "name": "Heavy Cream (Whipped Cream)",
         "amount": 1,
         "unit": "cup",
-        "name": "Heavy Cream (Whipped Cream)"
+        "gramAmount": 238
       },
       {
-        "unit": "tbsp",
         "name": "Powdered Sugar, Sifted (Whipped Cream)",
-        "amount": 2
+        "amount": 2,
+        "unit": "tbsp",
+        "gramAmount": 14
       },
       {
-        "amount": 1,
         "name": "Kosher Salt (Whipped Cream)",
+        "amount": 1,
         "unit": "pinch"
       },
       {
-        "unit": "for garnish",
         "name": "Ground Cinnamon (Garnish)",
-        "amount": 0
+        "amount": 0,
+        "unit": "for garnish"
       }
     ],
-    "sourceUrl": "https://www.acozykitchen.com/tres-leches-cake"
+    "sourceUrl": "https://www.acozykitchen.com/tres-leches-cake",
+    "defaultUnitSystem": "volume"
   }
 ];

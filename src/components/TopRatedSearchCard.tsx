@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import {
   Star,
   Clock,
@@ -18,8 +18,19 @@ import {
   MessageSquare,
   PlayCircle,
 } from "lucide-react";
-import { RecipeDetailSource, RecipeOriginType, TopRatedRecipe } from "../types";
+import {
+  MeasurementSystem,
+  RecipeDetailSource,
+  RecipeOriginType,
+  TopRatedRecipe,
+} from "../types";
 import { formatTime, getMealTypeColor } from "../lib/utils";
+import {
+  formatIngredientMeasurement,
+  getCleanIngredientDisplayName,
+  getRecipeDefaultUnitSystem,
+} from "../lib/ingredientMeasurements";
+import UnitSystemToggle from "./UnitSystemToggle";
 
 interface Props {
   recipe: TopRatedRecipe;
@@ -111,6 +122,12 @@ const TopRatedSearchCard: React.FC<Props> = ({
   const detailBadge = getDetailSourceBadge(recipe.detailSource);
   const hasDetails =
     (recipe.ingredients?.length || 0) > 0 && (recipe.instructions?.length || 0) > 0;
+  const defaultUnitSystem = getRecipeDefaultUnitSystem(recipe);
+  const [unitSystem, setUnitSystem] = useState<MeasurementSystem>(defaultUnitSystem);
+
+  useEffect(() => {
+    setUnitSystem(getRecipeDefaultUnitSystem(recipe));
+  }, [recipe.id, recipe.title, recipe.defaultUnitSystem, recipe.ingredients?.length]);
   const numericRating =
     typeof recipe.rating === "number"
       ? recipe.rating
@@ -422,22 +439,39 @@ const TopRatedSearchCard: React.FC<Props> = ({
               )}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <div className="bg-secondary/50 p-3.5 rounded-xl border border-border/60">
-                  <div className="flex items-center gap-1.5 font-semibold text-foreground mb-2 pb-1.5 border-b border-border/60">
-                    <Utensils className="w-3.5 h-3.5 text-muted-foreground" />
-                    <span>Ingredients</span>
+                  <div className="flex items-center justify-between gap-2 font-semibold text-foreground mb-2 pb-1.5 border-b border-border/60">
+                    <span className="flex items-center gap-1.5">
+                      <Utensils className="w-3.5 h-3.5 text-muted-foreground" />
+                      <span>Ingredients</span>
+                    </span>
+                    <UnitSystemToggle
+                      value={unitSystem}
+                      onChange={setUnitSystem}
+                      defaultSystem={defaultUnitSystem}
+                      size="sm"
+                    />
                   </div>
                   <ul className="divide-y divide-border/50">
-                    {recipe.ingredients?.map((ing, i) => (
-                      <li key={i} className="flex items-baseline justify-between py-1.5 gap-2">
-                        <span className="text-foreground">{ing.name}</span>
-                        {(ing.amount || ing.unit) && (
-                          <span className="font-mono text-muted-foreground shrink-0 tabular-nums">
-                            {ing.amount ? `${ing.amount} ` : ""}
-                            {ing.unit || ""}
+                    {recipe.ingredients?.map((ing, i) => {
+                      const qtyText = formatIngredientMeasurement(
+                        ing,
+                        unitSystem,
+                        1,
+                        defaultUnitSystem
+                      );
+                      return (
+                        <li key={i} className="flex items-baseline justify-between py-1.5 gap-2">
+                          <span className="text-foreground">
+                            {getCleanIngredientDisplayName(ing)}
                           </span>
-                        )}
-                      </li>
-                    ))}
+                          {qtyText && (
+                            <span className="font-mono text-muted-foreground shrink-0 tabular-nums">
+                              {qtyText}
+                            </span>
+                          )}
+                        </li>
+                      );
+                    })}
                   </ul>
                 </div>
 

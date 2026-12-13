@@ -7,6 +7,7 @@ import {
   Loader2,
 } from "lucide-react";
 import { RecipeSearchMeta, SearchFocusMode, TopRatedRecipe } from "../types";
+import { enrichRecipeMeasurements } from "../lib/ingredientMeasurements";
 
 interface TopRatedSearchProps {
   initialQuery?: string;
@@ -45,7 +46,7 @@ const cardVariants = {
   },
 };
 
-const AUTO_RECOMMENDATIONS: TopRatedRecipe[] = [
+const AUTO_RECOMMENDATIONS: TopRatedRecipe[] = ([
   {
     id: "auto-1",
     title: "Classic Smash Burger",
@@ -188,7 +189,7 @@ const AUTO_RECOMMENDATIONS: TopRatedRecipe[] = [
       "Broil until the cheese is melted, bubbly, and browned."
     ]
   }
-];
+] as TopRatedRecipe[]).map((r) => enrichRecipeMeasurements(r).recipe);
 
 interface CachedSearchEntry {
   recipes: TopRatedRecipe[];
@@ -363,6 +364,9 @@ export default function TopRatedSearch({
               Array.isArray(details.instructions) && details.instructions.length > 0
                 ? details.instructions
                 : recipe.instructions,
+            ...(details.defaultUnitSystem === "grams" || details.defaultUnitSystem === "volume"
+              ? { defaultUnitSystem: details.defaultUnitSystem }
+              : {}),
             ...(typeof details.cookingTime === "number" && details.cookingTime > 0
               ? { cookingTime: details.cookingTime }
               : {}),

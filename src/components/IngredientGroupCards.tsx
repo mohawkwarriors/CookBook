@@ -1,6 +1,7 @@
 import React, { useId } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import { Check, ChevronDown } from "lucide-react";
+import type { Ingredient } from "../types";
 import { IngredientGroup } from "../lib/recipeComponents";
 
 interface IngredientGroupCardsProps {
@@ -10,7 +11,8 @@ interface IngredientGroupCardsProps {
   onToggleGroupCollapsed: (groupId: string) => void;
   onToggleIngredient: (originalIdx: number) => void;
   formatAmount: (amount: number) => string;
-  formatDisplayName?: (name: string) => string;
+  formatIngredientQty?: (ingredient: Ingredient) => string;
+  formatDisplayName?: (name: string, ingredient: Ingredient) => string;
   compact?: boolean;
 }
 
@@ -21,6 +23,7 @@ export default function IngredientGroupCards({
   onToggleGroupCollapsed,
   onToggleIngredient,
   formatAmount,
+  formatIngredientQty,
   formatDisplayName,
   compact = false,
 }: IngredientGroupCardsProps) {
@@ -107,12 +110,13 @@ export default function IngredientGroupCards({
                     {group.items.map((item) => {
                       const isCompleted = completedIngredients.has(item.originalIdx);
                       const label = formatDisplayName
-                        ? formatDisplayName(item.displayName)
+                        ? formatDisplayName(item.displayName, item.ingredient)
                         : item.displayName;
-                      const formattedQty = formatAmount(item.ingredient.amount);
-                      const qtyText = [formattedQty, item.ingredient.unit]
-                        .filter(Boolean)
-                        .join(" ");
+                      const qtyText = formatIngredientQty
+                        ? formatIngredientQty(item.ingredient)
+                        : [formatAmount(item.ingredient.amount), item.ingredient.unit]
+                            .filter(Boolean)
+                            .join(" ");
 
                       return (
                         <li key={item.originalIdx}>

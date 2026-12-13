@@ -5,6 +5,7 @@ import { createServer as createViteServer } from "vite";
 import { cleanDishQuery, searchEditorialFoodImages } from "./src/lib/editorialImageSearch";
 import { parseRecipeFromUrl } from "./src/lib/recipeUrlParser";
 import {
+  convertIngredientsWithGemini,
   fetchRecipeDetails,
   generateRecipeFromPreferences,
   searchTopRecipes,
@@ -169,6 +170,32 @@ app.post("/api/fetch-recipe-details", async (req, res) => {
 });
 
 app.all("/api/fetch-recipe-details", (_req, res) => {
+  res.setHeader("Allow", "POST, OPTIONS");
+  res.setHeader("Cache-Control", "no-store");
+  res.status(405).json({ error: "Method not allowed. Use POST." });
+});
+
+app.options("/api/convert-ingredients", (_req, res) => {
+  res.setHeader("Allow", "POST, OPTIONS");
+  res.setHeader("Cache-Control", "no-store");
+  res.status(204).end();
+});
+
+app.post("/api/convert-ingredients", async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  const result = await convertIngredientsWithGemini({
+    ingredients: Array.isArray(req.body?.ingredients) ? req.body.ingredients : [],
+    geminiApiKey: process.env.GEMINI_API_KEY,
+    geminiModel: process.env.GEMINI_MODEL,
+  });
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  res.json(result.data);
+});
+
+app.all("/api/convert-ingredients", (_req, res) => {
   res.setHeader("Allow", "POST, OPTIONS");
   res.setHeader("Cache-Control", "no-store");
   res.status(405).json({ error: "Method not allowed. Use POST." });

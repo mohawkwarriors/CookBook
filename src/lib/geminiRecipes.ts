@@ -16,12 +16,18 @@ import {
 } from "./geminiModels";
 import {
   Ingredient,
+  MeasurementSystem,
   RecipeDetailSource,
   RecipeOriginType,
   RecipeSearchMeta,
   SearchFocusMode,
   TopRatedRecipe,
 } from "../types";
+import {
+  enrichIngredientsMeasurements,
+  enrichRecipeMeasurements,
+  roundGramAmount,
+} from "./ingredientMeasurements";
 import {
   buildWebSearchQueries,
   canonicalizeRecipeUrl,
@@ -90,6 +96,7 @@ export interface FetchRecipeDetailsOptions {
 export interface RecipeDetailsPayload {
   ingredients: Ingredient[];
   instructions: string[];
+  defaultUnitSystem?: MeasurementSystem;
   cookingTime?: number;
   servings?: number;
   notes?: string;
@@ -834,6 +841,21 @@ Instructions:
       parsedJson.imageUrl = "";
       delete parsedJson.imageKeyword;
     }
+    if (Array.isArray(parsedJson.ingredients)) {
+      const normalized = parsedJson.ingredients
+        .filter((i: any) => i && typeof i.name === "string" && i.name.trim())
+        .map((i: any) => ({
+          name: i.name.trim(),
+          amount:
+            typeof i.amount === "number" && Number.isFinite(i.amount) && i.amount >= 0
+              ? i.amount
+              : parseFloat(String(i.amount || "0")) || 0,
+          unit: typeof i.unit === "string" ? i.unit.trim() : "",
+        }));
+      const enriched = enrichIngredientsMeasurements(normalized);
+      parsedJson.ingredients = enriched.ingredients;
+      parsedJson.defaultUnitSystem = enriched.defaultUnitSystem;
+    }
 
     return { ok: true, status: 200, data: parsedJson };
   } catch (error: any) {
@@ -1127,6 +1149,7 @@ function toTopRatedFromParsed(
     servings: parsed.servings > 0 ? parsed.servings : 4,
     ingredients: parsed.ingredients,
     instructions: parsed.instructions,
+    ...(parsed.defaultUnitSystem ? { defaultUnitSystem: parsed.defaultUnitSystem } : {}),
     notes: stripWebsiteSourceNotes(parsed.notes, parsed.sourceUrl || candidate.url),
     nutrition: parsed.nutrition,
     sourceUrl: parsed.sourceUrl || candidate.url,
@@ -1955,6 +1978,9 @@ export async function fetchRecipeDetails(
             data: {
               ingredients: parsed.recipe.ingredients,
               instructions: parsed.recipe.instructions,
+              ...(parsed.recipe.defaultUnitSystem
+                ? { defaultUnitSystem: parsed.recipe.defaultUnitSystem }
+                : {}),
               cookingTime:
                 parsed.recipe.cookingTime > 0
                   ? parsed.recipe.cookingTime
@@ -2159,12 +2185,15 @@ RULES:
           }
         : undefined;
 
+    const enrichedDetails = enrichIngredientsMeasurements(ingredients);
+
     return {
       ok: true,
       status: 200,
       data: {
-        ingredients,
+        ingredients: enrichedDetails.ingredients,
         instructions,
+        defaultUnitSystem: enrichedDetails.defaultUnitSystem,
         ...(cookingTime && cookingTime > 0 ? { cookingTime } : {}),
         ...(servings && servings > 0 ? { servings } : {}),
         ...(cleanNotes ? { notes: cleanNotes } : {}),
@@ -2182,3 +2211,143 @@ RULES:
     };
   }
 }
+
+export interface ConvertIngredientInput {
+  index: number;
+  name: string;
+  amount: number;
+  unit: string;
+}
+
+export interface ConvertIngredientOutput {
+  index: number;
+  gramAmount?: number;
+  volumeAmount?: number;
+  volumeUnit?: string;
+}
+
+export interface ConvertIngredientsOptions {
+  ingredients: ConvertIngredientInput[];
+  geminiApiKey?: string;
+  geminiModel?: string;
+  fetchImpl?: typeof fetch;
+}
+
+const INGREDIENT_CONVERSION_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    conversions: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        properties: {
+          index: { type: "INTEGER" },
+          gramAmount: { type: "NUMBER" },
+          volumeAmount: { type: "NUMBER" },
+          volumeUnit: { type: "STRING" },
+        },
+        required: ["index"],
+      },
+    },
+  },
+  required: ["conversions"],
+};
+
+export async function convertIngredientsWithGemini(
+  options: ConvertIngredientsOptions
+): Promise<ApiActionResult<{ conversions: ConvertIngredientOutput[] }>> {
+  const validItems = Array.isArray(options.ingredients)
+    ? options.ingredients
+        .filter(
+          (i): i is ConvertIngredientInput =>
+            Boolean(i) &&
+            typeof i.index === "number" &&
+            Number.isInteger(i.index) &&
+            i.index >= 0 &&
+            typeof i.name === "string" &&
+            i.name.trim().length > 0 &&
+            typeof i.amount === "number" &&
+            Number.isFinite(i.amount) &&
+            i.amount > 0 &&
+            typeof i.unit === "string" &&
+            i.unit.trim().length > 0
+        )
+        .slice(0, 40)
+    : [];
+
+  if (validItems.length === 0) {
+    return { ok: true, status: 200, data: { conversions: [] } };
+  }
+
+  const apiKey = options.geminiApiKey?.trim();
+  if (!apiKey) {
+    return { ok: true, status: 200, data: { conversions: [] } };
+  }
+
+  const lines = validItems
+    .map((item) => `[${item.index}] ${item.amount} ${item.unit} ${item.name}`)
+    .join("\n");
+
+  const prompt = `You are a culinary food scientist and professional baker. Convert each recipe ingredient below using accurate real-world ingredient density (USDA / King Arthur Baking standards):
+
+Ingredients:
+${lines}
+
+RULES:
+- For every ingredient in volume units (cup, tbsp, tsp, fl oz, ml, l), return accurate \`gramAmount\` (number > 0).
+- For every ingredient in metric weight units (g, kg), return accurate \`volumeAmount\` (number > 0) and \`volumeUnit\` (one of "tsp", "tbsp", "cup", "cups", or "oz"/"lb" for solid cuts of meat/fish/noodles), plus \`gramAmount\`.
+- Return ONLY the matching \`index\` values provided above.`;
+
+  try {
+    const response = await callGeminiJsonDetailed<{ conversions: ConvertIngredientOutput[] }>({
+      apiKey,
+      prompt,
+      responseSchema: INGREDIENT_CONVERSION_SCHEMA,
+      temperature: 0.1,
+      perModelTimeoutMs: 7_000,
+      deadlineAt: Date.now() + 8_000,
+      preferredModel: options.geminiModel,
+      models: buildGeminiModelChain(options.geminiModel),
+      enableGoogleSearch: false,
+      parseAndValidate: (text) => {
+        const obj = extractJsonObject(text);
+        if (!obj || !Array.isArray(obj.conversions)) return null;
+        return { conversions: obj.conversions };
+      },
+      fetchImpl: resolveFetch(options.fetchImpl),
+    });
+
+    const allowedIndices = new Set(validItems.map((item) => item.index));
+    const rawList = response.parsed?.conversions ?? [];
+    const conversions: ConvertIngredientOutput[] = [];
+
+    for (const item of rawList) {
+      if (!item || typeof item.index !== "number" || !allowedIndices.has(item.index)) {
+        continue;
+      }
+      const entry: ConvertIngredientOutput = { index: item.index };
+      if (typeof item.gramAmount === "number" && Number.isFinite(item.gramAmount) && item.gramAmount > 0) {
+        entry.gramAmount = roundGramAmount(item.gramAmount);
+      }
+      if (
+        typeof item.volumeAmount === "number" &&
+        Number.isFinite(item.volumeAmount) &&
+        item.volumeAmount > 0 &&
+        typeof item.volumeUnit === "string" &&
+        item.volumeUnit.trim()
+      ) {
+        entry.volumeAmount = parseFloat(item.volumeAmount.toFixed(2));
+        entry.volumeUnit = item.volumeUnit.trim();
+      }
+      if (entry.gramAmount !== undefined || entry.volumeAmount !== undefined) {
+        conversions.push(entry);
+      }
+    }
+
+    return { ok: true, status: 200, data: { conversions } };
+  } catch (error: any) {
+    console.warn("Convert Ingredients Gemini fallback:", error?.message || error);
+    return { ok: true, status: 200, data: { conversions: [] } };
+  }
+}
+
