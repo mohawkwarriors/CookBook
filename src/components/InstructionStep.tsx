@@ -161,10 +161,10 @@ export default function InstructionStep({
             {step}
           </p>
 
-          {/* Full-Width Step Timer Bar */}
+          {/* Full-Width Pill Step Timer */}
           {initialTime !== null && !isCompleted && (
             <div
-              className={`flex w-full items-center justify-between gap-3 py-2 pl-3.5 pr-2 rounded-2xl border text-xs transition-all ${
+              className={`grid w-full grid-cols-[1fr_auto_1fr] items-center gap-2 py-1.5 px-2 rounded-full border text-xs transition-all ${
                 isTimerRed
                   ? "border-red-300 bg-red-50 text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-400"
                   : isTimerYellow
@@ -175,7 +175,21 @@ export default function InstructionStep({
               }`}
               onClick={(e) => e.stopPropagation()}
             >
-              <div className="flex items-center gap-2 min-w-0">
+              <div className="flex items-center justify-start">
+                {timeLeft !== initialTime && (
+                  <button
+                    type="button"
+                    onClick={handleStop}
+                    className="w-8 h-8 rounded-full text-muted-foreground hover:text-foreground hover:bg-secondary flex items-center justify-center transition-colors cursor-pointer"
+                    title="Reset timer"
+                    aria-label="Reset timer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center justify-center gap-2">
                 <Clock
                   className={`w-4 h-4 shrink-0 ${
                     timerState === "running"
@@ -188,19 +202,7 @@ export default function InstructionStep({
                 </span>
               </div>
 
-              <div className="flex items-center gap-1.5 shrink-0">
-                {timeLeft !== initialTime && (
-                  <button
-                    type="button"
-                    onClick={handleStop}
-                    className="w-8 h-8 rounded-full text-muted-foreground hover:text-foreground hover:bg-secondary flex items-center justify-center transition-colors cursor-pointer"
-                    title="Reset timer"
-                    aria-label="Reset timer"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                  </button>
-                )}
-
+              <div className="flex items-center justify-end">
                 {timerState === "running" ? (
                   <button
                     type="button"
