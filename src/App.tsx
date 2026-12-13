@@ -227,16 +227,16 @@ export default function App() {
 
   useEffect(() => {
     try {
-      const metaTheme = document.querySelector('meta[name="theme-color"]');
-      if (isDarkMode) {
-        document.documentElement.classList.add("dark");
-        localStorage.setItem("cookbook_theme", "dark");
-        if (metaTheme) metaTheme.setAttribute("content", "#2B2623");
-      } else {
-        document.documentElement.classList.remove("dark");
-        localStorage.setItem("cookbook_theme", "light");
-        if (metaTheme) metaTheme.setAttribute("content", "#FBF7F0");
+      const themeColor = isDarkMode ? "#2B2623" : "#FBF7F0";
+      document.documentElement.classList.toggle("dark", isDarkMode);
+      localStorage.setItem("cookbook_theme", isDarkMode ? "dark" : "light");
+      const metaColorScheme = document.querySelector('meta[name="color-scheme"]');
+      if (metaColorScheme) {
+        metaColorScheme.setAttribute("content", isDarkMode ? "dark" : "light");
       }
+      document.querySelectorAll('meta[name="theme-color"]').forEach((el) => {
+        el.setAttribute("content", themeColor);
+      });
     } catch {
       // ignore localStorage write errors
     }
