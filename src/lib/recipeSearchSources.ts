@@ -532,6 +532,7 @@ export async function searchWebResults(options: {
   const page = Math.max(1, Math.floor(options.page || 1));
   const num = Math.max(1, Math.min(20, Math.floor(options.num || 10)));
   const timeoutMs = options.timeoutMs ?? 5_000;
+  const deadlineAt = Date.now() + timeoutMs;
   const fetchImpl = resolveFetch(options.fetchImpl);
 
   if (!query || (!serperKey && !braveKey)) {
@@ -546,8 +547,9 @@ export async function searchWebResults(options: {
     });
 
   if (serperKey) {
+    const serperTimeoutMs = Math.max(400, deadlineAt - Date.now());
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const timer = setTimeout(() => controller.abort(), serperTimeoutMs);
     try {
       const res = await fetchImpl("https://google.serper.dev/search", {
         method: "POST",
@@ -593,8 +595,12 @@ export async function searchWebResults(options: {
   }
 
   if (braveKey) {
+    const remaining = deadlineAt - Date.now();
+    if (remaining < 400) {
+      return { candidates: [], provider: "none" };
+    }
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const timer = setTimeout(() => controller.abort(), remaining);
     try {
       const params = new URLSearchParams({
         q: query,

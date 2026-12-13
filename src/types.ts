@@ -53,6 +53,15 @@ export interface RecipeSearchMeta {
   sourcesConsulted: number;
   communityInsightsUsed: boolean;
   broadenedQuery?: string;
+  durationMs?: number;
+  modelUsed?: string;
+  timingsMs?: {
+    web?: number;
+    gemini?: number;
+    urlResolve?: number;
+    tier3?: number;
+    total: number;
+  };
 }
 
 export interface MealPlanEntry {

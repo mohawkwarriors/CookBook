@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   extractGeminiCandidateText,
+  fetchRecipeDetails,
   formatGeminiError,
   searchTopRecipes,
 } from "../geminiRecipes";
@@ -807,7 +808,7 @@ describe("searchTopRecipes", () => {
 
     expect(result.ok).toBe(true);
     expect(result.data?.recipes).toHaveLength(1);
-    expect(geminiModelsCalled).toEqual(["gemini-3.5-flash-lite", "gemini-3.6-flash"]);
+    expect(geminiModelsCalled).toEqual(["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]);
     expect(elapsedMs).toBeLessThan(500);
   });
 
@@ -1024,5 +1025,422 @@ describe("searchTopRecipes", () => {
     expect(scrapedUrls).toHaveLength(4);
     expect(result.data?.recipes.map((r) => r.title)).toContain("Classic Salted Brown Butter Cookie");
     expect(result.data?.recipes.map((r) => r.title)).toContain("Sally's Brown Butter Cookies");
+  });
+
+  it("supports card-only Gemini search payload and populates searchMeta.timingsMs and modelUsed", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("google.serper.dev/search")) {
+        return new Response(
+          JSON.stringify({
+            organic: [
+              {
+                title: "Brown Butter Cookies - Sally's Baking Addiction",
+                link: "https://sallysbakingaddiction.com/brown-butter-cookies/",
+              },
+              {
+                title: "Brown Butter Chocolate Chip Cookies - RecipeTin Eats",
+                link: "https://www.recipetineats.com/brown-butter-cookies/",
+              },
+              {
+                title: "Soft Brown Butter Cookies - Handle the Heat",
+                link: "https://handletheheat.com/brown-butter-cookies/",
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
+      if (url.includes("generativelanguage.googleapis.com")) {
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        recipes: [
+                          {
+                            id: "1",
+                            title: "Chewy Brown Butter Cookies",
+                            source: "Sally's Baking Addiction",
+                            sourceRef: "SRC-1",
+                            sourceUrl: "https://sallysbakingaddiction.com/brown-butter-cookies/",
+                            description: "Deeply nutty browned butter cookies with crisp edges.",
+                            whyChosen: "Balanced dark brown sugar keeps the centers soft for days.",
+                            keyTechnique: "Chill dough overnight to hydrate flour in melted brown butter.",
+                            cuisine: "American",
+                            mealType: "Dessert",
+                            cookingTime: 35,
+                            servings: 24,
+                          },
+                          {
+                            id: "2",
+                            title: "Bakery-Style Brown Butter Cookies",
+                            source: "RecipeTin Eats",
+                            sourceRef: "SRC-2",
+                            sourceUrl: "https://www.recipetineats.com/brown-butter-cookies/",
+                            description: "Thick cookies with pools of dark chocolate.",
+                            cuisine: "American",
+                            mealType: "Dessert",
+                            cookingTime: 30,
+                            servings: 16,
+                          },
+                          {
+                            id: "3",
+                            title: "Toffee Crunch Brown Butter Cookies",
+                            source: "Handle the Heat",
+                            sourceRef: "SRC-3",
+                            sourceUrl: "https://handletheheat.com/brown-butter-cookies/",
+                            description: "Caramelized toffee bits folded into toasted butter dough.",
+                            cuisine: "American",
+                            mealType: "Dessert",
+                            cookingTime: 40,
+                            servings: 18,
+                          },
+                          {
+                            id: "4",
+                            title: "Sea Salt Brown Butter Rye Cookies",
+                            source: "Curated Kitchen",
+                            description: "Earthy rye flour rounds out the sweet butterscotch notes.",
+                            cuisine: "American",
+                            mealType: "Dessert",
+                            cookingTime: 30,
+                            servings: 12,
+                          },
+                          {
+                            id: "5",
+                            title: "Espresso Brown Butter Sugar Cookies",
+                            source: "Curated Kitchen",
+                            description: "Crinkled brown butter sugar cookies dusted with espresso.",
+                            cuisine: "American",
+                            mealType: "Dessert",
+                            cookingTime: 25,
+                            servings: 20,
+                          },
+                        ],
+                        suggestedVariants: ["Toffee Brown Butter Cookies", "Miso Brown Butter Cookies"],
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
+      return new Response("Not found", { status: 404 });
+    });
+
+    const result = await searchTopRecipes({
+      query: "brown butter cookies",
+      geminiApiKey: "test-key",
+      serperApiKey: "serper-key",
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.data?.recipes).toHaveLength(5);
+    expect(result.data?.recipes[0].ingredients).toEqual([]);
+    expect(result.data?.recipes[0].instructions).toEqual([]);
+    expect(result.data?.searchMeta?.modelUsed).toBe("gemini-3.5-flash-lite");
+    expect(result.data?.searchMeta?.durationMs).toBeGreaterThanOrEqual(0);
+    expect(result.data?.searchMeta?.timingsMs?.total).toBeGreaterThanOrEqual(0);
+    expect(result.data?.searchMeta?.timingsMs?.web).toBeGreaterThanOrEqual(0);
+    expect(result.data?.searchMeta?.timingsMs?.gemini).toBeGreaterThanOrEqual(0);
+  });
+
+  it("strips google_search immediately on HTTP 429 and retries the same fast model ungrounded", async () => {
+    const requestBodies: any[] = [];
+    const modelsCalled: string[] = [];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("generativelanguage.googleapis.com")) {
+        const match = url.match(/models\/([^:]+):generateContent/);
+        const modelId = match ? match[1] : "unknown";
+        modelsCalled.push(modelId);
+        const body = JSON.parse(String(init?.body || "{}"));
+        requestBodies.push(body);
+
+        if (requestBodies.length === 1) {
+          return new Response(
+            JSON.stringify({
+              error: {
+                code: 429,
+                status: "RESOURCE_EXHAUSTED",
+                message: "Quota exceeded for Search Grounding requests per day (0 RPD on free tier).",
+              },
+            }),
+            { status: 429, headers: { "Content-Type": "application/json" } }
+          );
+        }
+
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        recipes: makeRecipePayload("Tahdig Crispy Saffron Rice"),
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
+      return new Response("Not found", { status: 404 });
+    });
+
+    const result = await searchTopRecipes({
+      query: "tahdig",
+      geminiApiKey: "test-key",
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.data?.recipes).toHaveLength(1);
+    expect(modelsCalled).toEqual(["gemini-3.5-flash-lite", "gemini-3.5-flash-lite"]);
+    expect(requestBodies[0].tools).toEqual([{ google_search: {} }]);
+    expect(requestBodies[1].tools).toBeUndefined();
+    expect(result.data?.searchMeta?.strategy).toBe("gemini-curated");
+  });
+
+  it("skips post-Gemini resolveMissingSourceUrls when >= 3 curated cards already have verified URLs", async () => {
+    const serperQueries: string[] = [];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("google.serper.dev/search")) {
+        const body = JSON.parse(String(init?.body || "{}"));
+        serperQueries.push(String(body.q || ""));
+        return new Response(
+          JSON.stringify({
+            organic: [
+              {
+                title: "Brown Butter Cookies - Sally's Baking Addiction",
+                link: "https://sallysbakingaddiction.com/brown-butter-cookies/",
+              },
+              {
+                title: "Brown Butter Chocolate Chip Cookies - RecipeTin Eats",
+                link: "https://www.recipetineats.com/brown-butter-cookies/",
+              },
+              {
+                title: "Soft Brown Butter Cookies - Handle the Heat",
+                link: "https://handletheheat.com/brown-butter-cookies/",
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
+      if (url.includes("generativelanguage.googleapis.com")) {
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        recipes: [
+                          {
+                            ...makeRecipePayload("Card 1")[0],
+                            source: "Sally's Baking Addiction",
+                            sourceRef: "SRC-1",
+                            sourceUrl: "https://sallysbakingaddiction.com/brown-butter-cookies/",
+                          },
+                          {
+                            ...makeRecipePayload("Card 2")[0],
+                            source: "RecipeTin Eats",
+                            sourceRef: "SRC-2",
+                            sourceUrl: "https://www.recipetineats.com/brown-butter-cookies/",
+                          },
+                          {
+                            ...makeRecipePayload("Card 3")[0],
+                            source: "Handle the Heat",
+                            sourceRef: "SRC-3",
+                            sourceUrl: "https://handletheheat.com/brown-butter-cookies/",
+                          },
+                          {
+                            ...makeRecipePayload("Card 4")[0],
+                            source: "Martha Stewart",
+                            sourceUrl: "",
+                          },
+                        ],
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
+      return new Response("Not found", { status: 404 });
+    });
+
+    const result = await searchTopRecipes({
+      query: "brown butter cookies",
+      geminiApiKey: "test-key",
+      serperApiKey: "serper-key",
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.data?.recipes).toHaveLength(4);
+    expect(serperQueries.some((q) => q.includes("Martha Stewart"))).toBe(false);
+    expect(result.data?.searchMeta?.timingsMs?.urlResolve).toBeUndefined();
+  });
+
+  describe("fetchRecipeDetails", () => {
+    it("extracts fast open blog JSON-LD directly without calling Gemini", async () => {
+      let geminiCalled = false;
+      const blogHtml = `
+        <html><head>
+        <script type="application/ld+json">
+        {
+          "@context": "https://schema.org",
+          "@type": "Recipe",
+          "name": "Brown Butter Chocolate Chip Cookies",
+          "totalTime": "PT35M",
+          "recipeYield": "24 servings",
+          "recipeIngredient": ["1 cup unsalted butter", "2.25 cups all-purpose flour"],
+          "recipeInstructions": [
+            {"@type": "HowToStep", "text": "Brown the butter in a light skillet."},
+            {"@type": "HowToStep", "text": "Fold in chocolate chips and bake at 350F."}
+          ]
+        }
+        </script>
+        </head><body></body></html>
+      `;
+
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("generativelanguage.googleapis.com")) {
+          geminiCalled = true;
+          return new Response("Should not call Gemini", { status: 500 });
+        }
+        if (url.includes("sallysbakingaddiction.com")) {
+          return new Response(blogHtml, { status: 200, headers: { "Content-Type": "text/html" } });
+        }
+        return new Response("Not found", { status: 404 });
+      });
+
+      const result = await fetchRecipeDetails({
+        title: "Brown Butter Chocolate Chip Cookies",
+        source: "Sally's Baking Addiction",
+        sourceUrl: "https://sallysbakingaddiction.com/brown-butter-cookies/",
+        geminiApiKey: "test-key",
+        fetchImpl: fetchMock as unknown as typeof fetch,
+      });
+
+      expect(result.ok).toBe(true);
+      expect(geminiCalled).toBe(false);
+      expect(result.data?.detailSource).toBe("web-extracted");
+      expect(result.data?.ingredients).toHaveLength(2);
+      expect(result.data?.instructions).toHaveLength(2);
+    });
+
+    it("skips paywalled URLs and falls back to Gemini when blog content is paywalled or non-Halal", async () => {
+      const scrapedUrls: string[] = [];
+
+      const nonHalalHtml = `
+        <html><head>
+        <script type="application/ld+json">
+        {
+          "@context": "https://schema.org",
+          "@type": "Recipe",
+          "name": "Bacon Carbonara",
+          "totalTime": "PT25M",
+          "recipeYield": "4 servings",
+          "recipeIngredient": ["4 slices pork bacon", "0.5 cup dry white wine", "1 lb spaghetti"],
+          "recipeInstructions": ["Crisp the bacon and deglaze with wine."]
+        }
+        </script>
+        </head><body></body></html>
+      `;
+
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("cooking.nytimes.com")) {
+          scrapedUrls.push(url);
+          return new Response("Forbidden", { status: 403 });
+        }
+        if (url.includes("sallysbakingaddiction.com")) {
+          scrapedUrls.push(url);
+          return new Response(nonHalalHtml, { status: 200, headers: { "Content-Type": "text/html" } });
+        }
+        if (url.includes("generativelanguage.googleapis.com")) {
+          return new Response(
+            JSON.stringify({
+              candidates: [
+                {
+                  content: {
+                    parts: [
+                      {
+                        text: JSON.stringify({
+                          cookingTime: 25,
+                          servings: 4,
+                          ingredients: [
+                            { name: "Beef bacon (Halal)", amount: 4, unit: "slices" },
+                            { name: "Spaghetti", amount: 1, unit: "lb" },
+                          ],
+                          instructions: [
+                            "Crisp beef bacon in a skillet.",
+                            "Toss hot pasta with egg-cheese emulsion.",
+                          ],
+                          notes: "Adapted using smoky beef bacon instead of pork.",
+                        }),
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        return new Response("Not found", { status: 404 });
+      });
+
+      // Paywalled NYT URL skips scrape and uses Gemini directly
+      const paywallRes = await fetchRecipeDetails({
+        title: "NYT Brown Butter Chocolate Chip Cookies",
+        source: "NYT Cooking",
+        sourceUrl: "https://cooking.nytimes.com/recipes/123-brown-butter-cookies",
+        geminiApiKey: "test-key",
+        fetchImpl: fetchMock as unknown as typeof fetch,
+      });
+      expect(paywallRes.ok).toBe(true);
+      expect(paywallRes.data?.detailSource).toBe("gemini-curated");
+      expect(scrapedUrls).toHaveLength(0);
+
+      // Non-Halal blog scrape falls back cleanly to Halal-adapted Gemini output
+      const nonHalalRes = await fetchRecipeDetails({
+        title: "Classic Carbonara",
+        source: "Open Food Blog",
+        sourceUrl: "https://sallysbakingaddiction.com/carbonara/",
+        geminiApiKey: "test-key",
+        fetchImpl: fetchMock as unknown as typeof fetch,
+      });
+      expect(nonHalalRes.ok).toBe(true);
+      expect(nonHalalRes.data?.detailSource).toBe("gemini-curated");
+      expect(nonHalalRes.data?.ingredients[0].name).toContain("Beef bacon");
+    });
   });
 });

@@ -4,12 +4,33 @@ import dotenv from "dotenv";
 import { createServer as createViteServer } from "vite";
 import { cleanDishQuery, searchEditorialFoodImages } from "./src/lib/editorialImageSearch";
 import { parseRecipeFromUrl } from "./src/lib/recipeUrlParser";
-import { generateRecipeFromPreferences, searchTopRecipes } from "./src/lib/geminiRecipes";
+import {
+  fetchRecipeDetails,
+  generateRecipeFromPreferences,
+  searchTopRecipes,
+} from "./src/lib/geminiRecipes";
 
 dotenv.config();
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
+
+function buildServerTimingHeader(timings?: {
+  web?: number;
+  gemini?: number;
+  urlResolve?: number;
+  tier3?: number;
+  total: number;
+}): string {
+  if (!timings) return "";
+  const parts: string[] = [];
+  if (typeof timings.web === "number") parts.push(`web;dur=${timings.web}`);
+  if (typeof timings.gemini === "number") parts.push(`gemini;dur=${timings.gemini}`);
+  if (typeof timings.urlResolve === "number") parts.push(`urlResolve;dur=${timings.urlResolve}`);
+  if (typeof timings.tier3 === "number") parts.push(`tier3;dur=${timings.tier3}`);
+  parts.push(`total;dur=${timings.total}`);
+  return parts.join(", ");
+}
 
 app.use(express.json());
 app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
@@ -105,7 +126,46 @@ app.post("/api/search-top-recipes", async (req, res) => {
     res.status(result.status).json({ error: result.error });
     return;
   }
+  const serverTiming = buildServerTimingHeader(result.data?.searchMeta?.timingsMs);
+  if (serverTiming) {
+    res.setHeader("Server-Timing", serverTiming);
+  }
   res.json(result.data);
+});
+
+app.options("/api/fetch-recipe-details", (_req, res) => {
+  res.setHeader("Allow", "POST, OPTIONS");
+  res.setHeader("Cache-Control", "no-store");
+  res.status(204).end();
+});
+
+app.post("/api/fetch-recipe-details", async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  const body = req.body as Record<string, unknown> | undefined;
+  const result = await fetchRecipeDetails({
+    title: typeof body?.title === "string" ? body.title : "",
+    source: typeof body?.source === "string" ? body.source : undefined,
+    sourceUrl: typeof body?.sourceUrl === "string" ? body.sourceUrl : undefined,
+    description: typeof body?.description === "string" ? body.description : undefined,
+    cuisine: typeof body?.cuisine === "string" ? body.cuisine : undefined,
+    mealType: typeof body?.mealType === "string" ? body.mealType : undefined,
+    cookingTime: typeof body?.cookingTime === "number" ? body.cookingTime : undefined,
+    servings: typeof body?.servings === "number" ? body.servings : undefined,
+    keyTechnique: typeof body?.keyTechnique === "string" ? body.keyTechnique : undefined,
+    styleVariant: typeof body?.styleVariant === "string" ? body.styleVariant : undefined,
+    geminiApiKey: process.env.GEMINI_API_KEY,
+  });
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  res.json(result.data);
+});
+
+app.all("/api/fetch-recipe-details", (_req, res) => {
+  res.setHeader("Allow", "POST, OPTIONS");
+  res.setHeader("Cache-Control", "no-store");
+  res.status(405).json({ error: "Method not allowed. Use POST." });
 });
 
 app.get("/api/search-recipe-images", async (req, res) => {

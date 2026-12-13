@@ -190,13 +190,37 @@ const AUTO_RECOMMENDATIONS: TopRatedRecipe[] = [
   }
 ];
 
+interface CachedSearchEntry {
+  recipes: TopRatedRecipe[];
+  suggestedVariants: string[];
+  searchMeta: RecipeSearchMeta | null;
+  hasMoreResults: boolean;
+  cachedAt: number;
+}
+
+const SEARCH_CACHE_TTL_MS = 5 * 60 * 1000;
+const SEARCH_CACHE_MAX_ENTRIES = 25;
+
+function hasRecipeDetails(recipe: TopRatedRecipe): boolean {
+  return (
+    Array.isArray(recipe.ingredients) &&
+    recipe.ingredients.length > 0 &&
+    Array.isArray(recipe.instructions) &&
+    recipe.instructions.length > 0
+  );
+}
+
 function formatSearchTransparencyLabel(meta: RecipeSearchMeta | null): string {
   if (!meta) return "Curated picks";
+  const secStr =
+    typeof meta.durationMs === "number" && meta.durationMs > 0
+      ? ` · ${(meta.durationMs / 1000).toFixed(1)}s`
+      : "";
   if (meta.sourcesConsulted > 0) {
-    return `${meta.sourcesConsulted} sources vetted${meta.communityInsightsUsed ? " · Web & Reddit" : ""}`;
+    return `${meta.sourcesConsulted} sources vetted${meta.communityInsightsUsed ? " · Web & Reddit" : ""}${secStr}`;
   }
-  if (meta.strategy === "gemini-grounded") return "Web grounded";
-  return "Curated by authenticity";
+  if (meta.strategy === "gemini-grounded") return `Web grounded${secStr}`;
+  return `Curated by authenticity${secStr}`;
 }
 
 export default function TopRatedSearch({
@@ -225,8 +249,18 @@ export default function TopRatedSearch({
   const [expandedRecipeIds, setExpandedRecipeIds] = useState<Set<string>>(() => new Set());
   const [savingRecipeId, setSavingRecipeId] = useState<string | null>(null);
   const [savedSuccessId, setSavedSuccessId] = useState<string | null>(null);
+  const [loadingDetailsIds, setLoadingDetailsIds] = useState<Set<string>>(() => new Set());
+  const [customizingRecipeId, setCustomizingRecipeId] = useState<string | null>(null);
+  const [detailsErrorById, setDetailsErrorById] = useState<Record<string, string>>({});
 
   const searchAbortRef = useRef<AbortController | null>(null);
+  const searchCacheRef = useRef<Map<string, CachedSearchEntry>>(new Map());
+  const hydratingPromisesRef = useRef<Map<string, Promise<TopRatedRecipe>>>(new Map());
+  const sessionIdRef = useRef(0);
+  const activeQueryRef = useRef(activeQuery);
+  activeQueryRef.current = activeQuery;
+  const focusModeRef = useRef(focusMode);
+  focusModeRef.current = focusMode;
   const onConsumeInitialQueryRef = useRef(onConsumeInitialQuery);
   onConsumeInitialQueryRef.current = onConsumeInitialQuery;
   const lastConsumedInitialQueryRef = useRef<string | null>(null);
@@ -236,6 +270,7 @@ export default function TopRatedSearch({
       searchAbortRef.current?.abort();
       searchAbortRef.current = null;
       lastConsumedInitialQueryRef.current = null;
+      hydratingPromisesRef.current.clear();
     };
   }, []);
 
@@ -245,6 +280,8 @@ export default function TopRatedSearch({
   const resetToRecommendations = useCallback(() => {
     searchAbortRef.current?.abort();
     searchAbortRef.current = null;
+    sessionIdRef.current += 1;
+    hydratingPromisesRef.current.clear();
     setIsSearching(false);
     setIsLoadingMore(false);
     setHasSearched(false);
@@ -254,6 +291,9 @@ export default function TopRatedSearch({
     setSuggestedVariants([]);
     setSearchMeta(null);
     setExpandedRecipeIds(new Set());
+    setLoadingDetailsIds(new Set());
+    setCustomizingRecipeId(null);
+    setDetailsErrorById({});
     setSearchSessionId((n) => n + 1);
     setRecipes([...AUTO_RECOMMENDATIONS].sort(() => 0.5 - Math.random()).slice(0, 5));
     if (initialQueryRef.current?.trim()) {
@@ -261,7 +301,134 @@ export default function TopRatedSearch({
     }
   }, []);
 
-  const toggleExpandRecipe = (recipeId: string) => {
+  const ensureRecipeDetails = useCallback(
+    async (recipe: TopRatedRecipe, recipeId: string, index: number): Promise<TopRatedRecipe> => {
+      if (hasRecipeDetails(recipe)) {
+        return recipe;
+      }
+
+      const existing = hydratingPromisesRef.current.get(recipeId);
+      if (existing) {
+        return existing;
+      }
+
+      const startSession = sessionIdRef.current;
+      setLoadingDetailsIds((prev) => {
+        const next = new Set(prev);
+        next.add(recipeId);
+        return next;
+      });
+      setDetailsErrorById((prev) => {
+        if (!prev[recipeId]) return prev;
+        const next = { ...prev };
+        delete next[recipeId];
+        return next;
+      });
+
+      const promise = (async (): Promise<TopRatedRecipe> => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 14_000);
+        try {
+          const res = await fetch("/api/fetch-recipe-details", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              title: recipe.title,
+              source: recipe.source,
+              sourceUrl: recipe.sourceUrl,
+              description: recipe.description,
+              cuisine: recipe.cuisine,
+              mealType: recipe.mealType,
+              cookingTime: recipe.cookingTime,
+              servings: recipe.servings,
+              keyTechnique: recipe.keyTechnique,
+              styleVariant: recipe.styleVariant,
+            }),
+            signal: controller.signal,
+          });
+
+          if (!res.ok) {
+            const errData = await res.json().catch(() => ({}));
+            throw new Error(errData.error || `Could not load full recipe details (${res.status})`);
+          }
+
+          const details = await res.json();
+          const hydrated: TopRatedRecipe = {
+            ...recipe,
+            ingredients:
+              Array.isArray(details.ingredients) && details.ingredients.length > 0
+                ? details.ingredients
+                : recipe.ingredients,
+            instructions:
+              Array.isArray(details.instructions) && details.instructions.length > 0
+                ? details.instructions
+                : recipe.instructions,
+            ...(typeof details.cookingTime === "number" && details.cookingTime > 0
+              ? { cookingTime: details.cookingTime }
+              : {}),
+            ...(typeof details.servings === "number" && details.servings > 0
+              ? { servings: details.servings }
+              : {}),
+            ...(typeof details.notes === "string" && details.notes.trim()
+              ? { notes: details.notes.trim() }
+              : {}),
+            ...(details.nutrition && typeof details.nutrition === "object"
+              ? { nutrition: details.nutrition }
+              : {}),
+            ...(typeof details.imageUrl === "string" && details.imageUrl.trim()
+              ? { imageUrl: details.imageUrl.trim() }
+              : {}),
+          };
+
+          if (sessionIdRef.current === startSession) {
+            setRecipes((prev) => {
+              const updated = prev.map((r, i) =>
+                i === index && r.title === recipe.title ? hydrated : r
+              );
+              const qKey = activeQueryRef.current.trim().toLowerCase();
+              if (qKey) {
+                const fullCacheKey = `${qKey}|${focusModeRef.current}`;
+                const cached = searchCacheRef.current.get(fullCacheKey);
+                if (cached) {
+                  searchCacheRef.current.set(fullCacheKey, { ...cached, recipes: updated });
+                }
+              }
+              return updated;
+            });
+          }
+
+          return hydrated;
+        } catch (err: any) {
+          const message =
+            err?.name === "AbortError"
+              ? "Loading full recipe details timed out. Please try again."
+              : err?.message || "Could not load full ingredients and steps.";
+          if (sessionIdRef.current === startSession) {
+            setDetailsErrorById((prev) => ({ ...prev, [recipeId]: message }));
+          }
+          throw new Error(message);
+        } finally {
+          clearTimeout(timer);
+          hydratingPromisesRef.current.delete(recipeId);
+          if (sessionIdRef.current === startSession) {
+            setLoadingDetailsIds((prev) => {
+              if (!prev.has(recipeId)) return prev;
+              const next = new Set(prev);
+              next.delete(recipeId);
+              return next;
+            });
+          }
+        }
+      })();
+
+      hydratingPromisesRef.current.set(recipeId, promise);
+      return promise;
+    },
+    []
+  );
+
+  const toggleExpandRecipe = (recipe: TopRatedRecipe, recipeId: string, index: number) => {
+    const isCurrentlyExpanded = expandedRecipeIds.has(recipeId);
     setExpandedRecipeIds((prev) => {
       const next = new Set(prev);
       if (next.has(recipeId)) {
@@ -271,6 +438,9 @@ export default function TopRatedSearch({
       }
       return next;
     });
+    if (!isCurrentlyExpanded && !hasRecipeDetails(recipe)) {
+      void ensureRecipeDetails(recipe, recipeId, index).catch(() => {});
+    }
   };
 
   const handleSearch = useCallback(
@@ -297,6 +467,35 @@ export default function TopRatedSearch({
         setQuery(searchQueryText);
       }
 
+      const cacheKey = `${textToSearch.toLowerCase()}|${effectiveMode}`;
+      if (!isLoadMore) {
+        const cached = searchCacheRef.current.get(cacheKey);
+        if (cached && Date.now() - cached.cachedAt < SEARCH_CACHE_TTL_MS) {
+          searchAbortRef.current?.abort();
+          searchAbortRef.current = null;
+          sessionIdRef.current += 1;
+          hydratingPromisesRef.current.clear();
+          setIsSearching(false);
+          setIsLoadingMore(false);
+          setError(null);
+          setHasSearched(true);
+          setActiveQuery(textToSearch);
+          setExpandedRecipeIds(new Set());
+          setLoadingDetailsIds(new Set());
+          setCustomizingRecipeId(null);
+          setDetailsErrorById({});
+          setSearchSessionId((n) => n + 1);
+          setRecipes(cached.recipes);
+          setSuggestedVariants(cached.suggestedVariants);
+          setSearchMeta(cached.searchMeta);
+          setHasMoreResults(cached.hasMoreResults);
+          if (fromInitialHandoff) {
+            onConsumeInitialQueryRef.current?.();
+          }
+          return;
+        }
+      }
+
       searchAbortRef.current?.abort();
       const controller = new AbortController();
       searchAbortRef.current = controller;
@@ -304,7 +503,7 @@ export default function TopRatedSearch({
       const clientTimeoutId = setTimeout(() => {
         timedOut = true;
         controller.abort();
-      }, 30_000);
+      }, 18_000);
 
       const currentOffset = isLoadMore ? recipes.length : 0;
       const excludeTitles = isLoadMore
@@ -320,8 +519,13 @@ export default function TopRatedSearch({
       if (isLoadMore) {
         setIsLoadingMore(true);
       } else {
+        sessionIdRef.current += 1;
+        hydratingPromisesRef.current.clear();
         setIsSearching(true);
         setExpandedRecipeIds(new Set());
+        setLoadingDetailsIds(new Set());
+        setCustomizingRecipeId(null);
+        setDetailsErrorById({});
         setSearchSessionId((n) => n + 1);
         if (textToSearch.toLowerCase() !== activeQuery.toLowerCase()) {
           setSuggestedVariants([]);
@@ -363,19 +567,50 @@ export default function TopRatedSearch({
         if (controller.signal.aborted || searchAbortRef.current !== controller) return;
 
         const nextRecipes: TopRatedRecipe[] = Array.isArray(data.recipes) ? data.recipes : [];
+        const nextVariants: string[] = Array.isArray(data.suggestedVariants)
+          ? data.suggestedVariants
+          : [];
+        const nextMeta: RecipeSearchMeta | null = data.searchMeta || null;
+        const nextHasMore = nextRecipes.length > 0;
+
         if (isLoadMore) {
-          setRecipes((prev) => [...prev, ...nextRecipes]);
-          setHasMoreResults(nextRecipes.length > 0);
+          const combined = [...recipes, ...nextRecipes];
+          setRecipes(combined);
+          setHasMoreResults(nextHasMore);
+          if (searchCacheRef.current.has(cacheKey)) {
+            const existingCache = searchCacheRef.current.get(cacheKey)!;
+            searchCacheRef.current.set(cacheKey, {
+              ...existingCache,
+              recipes: combined,
+              hasMoreResults: nextHasMore,
+              cachedAt: Date.now(),
+            });
+          }
         } else {
           setRecipes(nextRecipes);
-          setHasMoreResults(nextRecipes.length > 0);
+          setHasMoreResults(nextHasMore);
+          if (nextRecipes.length > 0) {
+            if (searchCacheRef.current.size >= SEARCH_CACHE_MAX_ENTRIES) {
+              const oldestKey = searchCacheRef.current.keys().next().value;
+              if (oldestKey !== undefined) {
+                searchCacheRef.current.delete(oldestKey);
+              }
+            }
+            searchCacheRef.current.set(cacheKey, {
+              recipes: nextRecipes,
+              suggestedVariants: nextVariants,
+              searchMeta: nextMeta,
+              hasMoreResults: nextHasMore,
+              cachedAt: Date.now(),
+            });
+          }
         }
 
-        if (Array.isArray(data.suggestedVariants) && data.suggestedVariants.length > 0) {
-          setSuggestedVariants(data.suggestedVariants);
+        if (nextVariants.length > 0) {
+          setSuggestedVariants(nextVariants);
         }
-        if (data.searchMeta) {
-          setSearchMeta(data.searchMeta);
+        if (nextMeta) {
+          setSearchMeta(nextMeta);
         }
 
         if (fromInitialHandoff) {
@@ -418,19 +653,42 @@ export default function TopRatedSearch({
     void handleSearch(trimmed, false, focusMode, true);
   }, [initialQuery, focusMode, handleSearch]);
 
-  const handleQuickSave = async (recipe: TopRatedRecipe, overrideId?: string) => {
-    const recipeId = overrideId || recipe.id || recipe.title;
-    setSavingRecipeId(recipeId);
+  const handleQuickSave = async (recipe: TopRatedRecipe, overrideId: string, index: number) => {
+    const startSession = sessionIdRef.current;
+    setSavingRecipeId(overrideId);
     try {
-      await onQuickSave(recipe);
-      setSavedSuccessId(recipeId);
-      setTimeout(() => {
-        setSavedSuccessId(null);
-      }, 2500);
+      const fullRecipe = await ensureRecipeDetails(recipe, overrideId, index);
+      if (sessionIdRef.current !== startSession) return;
+      await onQuickSave(fullRecipe);
+      if (sessionIdRef.current === startSession) {
+        setSavedSuccessId(overrideId);
+        setTimeout(() => {
+          setSavedSuccessId(null);
+        }, 2500);
+      }
     } catch (err) {
       console.error("Quick save failed:", err);
     } finally {
-      setSavingRecipeId(null);
+      setSavingRecipeId((curr) => (curr === overrideId ? null : curr));
+    }
+  };
+
+  const handleCustomize = async (recipe: TopRatedRecipe, recipeId: string, index: number) => {
+    if (hasRecipeDetails(recipe)) {
+      onSelectRecipe(recipe);
+      return;
+    }
+    const startSession = sessionIdRef.current;
+    setCustomizingRecipeId(recipeId);
+    try {
+      const fullRecipe = await ensureRecipeDetails(recipe, recipeId, index);
+      if (sessionIdRef.current === startSession) {
+        onSelectRecipe(fullRecipe);
+      }
+    } catch (err) {
+      console.error("Customize load failed:", err);
+    } finally {
+      setCustomizingRecipeId((curr) => (curr === recipeId ? null : curr));
     }
   };
 
@@ -605,6 +863,9 @@ export default function TopRatedSearch({
               const isExpanded = expandedRecipeIds.has(recipeId);
               const isSavingThis = savingRecipeId === recipeId;
               const isSavedThis = savedSuccessId === recipeId;
+              const isLoadingDetails = loadingDetailsIds.has(recipeId);
+              const isCustomizingThis = customizingRecipeId === recipeId;
+              const detailsError = detailsErrorById[recipeId] || null;
 
               return (
                 <motion.div key={recipeId} variants={cardVariants}>
@@ -614,9 +875,13 @@ export default function TopRatedSearch({
                     isExpanded={isExpanded}
                     isSavingThis={isSavingThis}
                     isSavedThis={isSavedThis}
-                    onExpand={() => toggleExpandRecipe(recipeId)}
-                    onSelect={() => onSelectRecipe(recipe)}
-                    onQuickSave={() => handleQuickSave(recipe, recipeId)}
+                    isLoadingDetails={isLoadingDetails}
+                    isCustomizingThis={isCustomizingThis}
+                    detailsError={detailsError}
+                    onExpand={() => toggleExpandRecipe(recipe, recipeId, index)}
+                    onSelect={() => void handleCustomize(recipe, recipeId, index)}
+                    onQuickSave={() => void handleQuickSave(recipe, recipeId, index)}
+                    onRetryDetails={() => void ensureRecipeDetails(recipe, recipeId, index).catch(() => {})}
                   />
                 </motion.div>
               );

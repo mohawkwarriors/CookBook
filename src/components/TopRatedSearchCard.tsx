@@ -27,9 +27,13 @@ interface Props {
   isExpanded: boolean;
   isSavingThis: boolean;
   isSavedThis: boolean;
+  isLoadingDetails?: boolean;
+  isCustomizingThis?: boolean;
+  detailsError?: string | null;
   onExpand: () => void;
   onSelect: () => void;
   onQuickSave: () => void;
+  onRetryDetails?: () => void;
 }
 
 function getSafeSourceHref(recipe: TopRatedRecipe): string {
@@ -67,12 +71,18 @@ const TopRatedSearchCard: React.FC<Props> = ({
   isExpanded,
   isSavingThis,
   isSavedThis,
+  isLoadingDetails = false,
+  isCustomizingThis = false,
+  detailsError = null,
   onExpand,
   onSelect,
   onQuickSave,
+  onRetryDetails,
 }) => {
   const sourceHref = getSafeSourceHref(recipe);
   const originBadge = getOriginBadge(recipe.originType);
+  const hasDetails =
+    (recipe.ingredients?.length || 0) > 0 && (recipe.instructions?.length || 0) > 0;
   const numericRating =
     typeof recipe.rating === "number"
       ? recipe.rating
@@ -154,8 +164,8 @@ const TopRatedSearchCard: React.FC<Props> = ({
           <button
             type="button"
             onClick={onQuickSave}
-            disabled={isSavingThis || isSavedThis}
-            className={`h-9 px-3.5 text-xs font-medium rounded-full border transition-colors flex items-center gap-1.5 cursor-pointer ${
+            disabled={isSavingThis || isSavedThis || isCustomizingThis}
+            className={`h-9 px-3.5 text-xs font-medium rounded-full border transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-70 ${
               isSavedThis
                 ? "bg-primary/15 border-primary/40 text-foreground"
                 : "border-border text-foreground hover:bg-secondary"
@@ -179,10 +189,20 @@ const TopRatedSearchCard: React.FC<Props> = ({
           <button
             type="button"
             onClick={onSelect}
-            className="h-9 px-4 text-xs font-medium bg-foreground text-background rounded-full hover:opacity-85 transition-opacity flex items-center gap-1.5 cursor-pointer"
+            disabled={isCustomizingThis || isSavingThis}
+            className="h-9 px-4 text-xs font-medium bg-foreground text-background rounded-full hover:opacity-85 transition-opacity flex items-center gap-1.5 cursor-pointer disabled:opacity-70"
           >
-            <span>Customize</span>
-            <ArrowRight className="w-3.5 h-3.5" />
+            {isCustomizingThis ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <span>Loading...</span>
+              </>
+            ) : (
+              <>
+                <span>Customize</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </>
+            )}
           </button>
         </div>
       </div>
@@ -239,8 +259,8 @@ const TopRatedSearchCard: React.FC<Props> = ({
         <button
           type="button"
           onClick={onQuickSave}
-          disabled={isSavingThis || isSavedThis}
-          className={`h-9 text-xs font-medium rounded-full border flex items-center justify-center gap-1.5 cursor-pointer ${
+          disabled={isSavingThis || isSavedThis || isCustomizingThis}
+          className={`h-9 text-xs font-medium rounded-full border flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-70 ${
             isSavedThis
               ? "bg-primary/15 border-primary/40 text-foreground"
               : "border-border text-foreground hover:bg-secondary"
@@ -264,12 +284,38 @@ const TopRatedSearchCard: React.FC<Props> = ({
         <button
           type="button"
           onClick={onSelect}
-          className="h-9 text-xs font-medium bg-foreground text-background rounded-full flex items-center justify-center gap-1.5 cursor-pointer"
+          disabled={isCustomizingThis || isSavingThis}
+          className="h-9 text-xs font-medium bg-foreground text-background rounded-full flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-70"
         >
-          <span>Customize</span>
-          <ArrowRight className="w-3.5 h-3.5" />
+          {isCustomizingThis ? (
+            <>
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              <span>Loading...</span>
+            </>
+          ) : (
+            <>
+              <span>Customize</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </>
+          )}
         </button>
       </div>
+
+      {/* Inline error when Quick Save or Customize failed to hydrate while collapsed */}
+      {!isExpanded && detailsError && (
+        <div className="mt-2.5 p-2.5 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-400 text-xs rounded-xl border border-red-200 dark:border-red-900/50 flex items-center justify-between gap-2">
+          <span className="truncate">{detailsError}</span>
+          {onRetryDetails && (
+            <button
+              type="button"
+              onClick={onRetryDetails}
+              className="font-semibold underline hover:no-underline cursor-pointer shrink-0"
+            >
+              Retry
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Preview Accordion */}
       <div className="mt-3 pt-2.5 border-t border-border/70">
@@ -280,56 +326,100 @@ const TopRatedSearchCard: React.FC<Props> = ({
           className="w-full flex items-center justify-between py-1 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
         >
           <span className="flex items-center gap-1.5 truncate">
-            <Utensils className="w-3.5 h-3.5 shrink-0" />
+            {isLoadingDetails && !hasDetails ? (
+              <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" />
+            ) : (
+              <Utensils className="w-3.5 h-3.5 shrink-0" />
+            )}
             <span>
-              Ingredients ({recipe.ingredients?.length || 0}) &amp; Steps ({recipe.instructions?.length || 0})
+              {hasDetails
+                ? `Ingredients (${recipe.ingredients.length}) & Steps (${recipe.instructions.length})`
+                : isLoadingDetails
+                ? "Loading ingredients & steps..."
+                : "Preview ingredients & steps"}
             </span>
           </span>
           <span className="flex items-center gap-1 shrink-0 ml-2">
-            <span>{isExpanded ? "Hide" : "Preview"}</span>
+            <span>{isExpanded ? "Hide" : isLoadingDetails ? "Loading..." : "Preview"}</span>
             <ChevronDown className={`w-4 h-4 transition-transform duration-200 ${isExpanded ? "rotate-180" : ""}`} />
           </span>
         </button>
 
         {isExpanded && (
-          <div className="mt-3 pt-3 border-t border-border/70 grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-            <div className="bg-secondary/50 p-3.5 rounded-xl border border-border/60">
-              <div className="flex items-center gap-1.5 font-semibold text-foreground mb-2 pb-1.5 border-b border-border/60">
-                <Utensils className="w-3.5 h-3.5 text-muted-foreground" />
-                <span>Ingredients</span>
+          isLoadingDetails && !hasDetails ? (
+            <div className="mt-3 pt-3 border-t border-border/70 space-y-2.5 text-xs">
+              <div className="flex items-center gap-2 text-muted-foreground">
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                <span>Loading full recipe ingredients &amp; steps...</span>
               </div>
-              <ul className="divide-y divide-border/50">
-                {recipe.ingredients?.map((ing, i) => (
-                  <li key={i} className="flex items-baseline justify-between py-1.5 gap-2">
-                    <span className="text-foreground">{ing.name}</span>
-                    {(ing.amount || ing.unit) && (
-                      <span className="font-mono text-muted-foreground shrink-0 tabular-nums">
-                        {ing.amount ? `${ing.amount} ` : ""}
-                        {ing.unit || ""}
-                      </span>
-                    )}
-                  </li>
-                ))}
-              </ul>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 animate-pulse">
+                <div className="bg-secondary/50 p-3.5 rounded-xl border border-border/60 space-y-2">
+                  <div className="h-3.5 w-24 bg-muted rounded" />
+                  <div className="h-3 w-full bg-muted/70 rounded" />
+                  <div className="h-3 w-5/6 bg-muted/70 rounded" />
+                  <div className="h-3 w-4/6 bg-muted/70 rounded" />
+                </div>
+                <div className="bg-secondary/50 p-3.5 rounded-xl border border-border/60 space-y-2">
+                  <div className="h-3.5 w-20 bg-muted rounded" />
+                  <div className="h-3 w-full bg-muted/70 rounded" />
+                  <div className="h-3 w-11/12 bg-muted/70 rounded" />
+                  <div className="h-3 w-4/5 bg-muted/70 rounded" />
+                </div>
+              </div>
             </div>
+          ) : detailsError && !hasDetails ? (
+            <div className="mt-3 p-3 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-400 text-xs rounded-xl border border-red-200 dark:border-red-900/50 flex items-center justify-between gap-2">
+              <span>{detailsError}</span>
+              {onRetryDetails && (
+                <button
+                  type="button"
+                  onClick={onRetryDetails}
+                  className="font-semibold underline hover:no-underline cursor-pointer shrink-0"
+                >
+                  Retry
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="mt-3 pt-3 border-t border-border/70 grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+              <div className="bg-secondary/50 p-3.5 rounded-xl border border-border/60">
+                <div className="flex items-center gap-1.5 font-semibold text-foreground mb-2 pb-1.5 border-b border-border/60">
+                  <Utensils className="w-3.5 h-3.5 text-muted-foreground" />
+                  <span>Ingredients</span>
+                </div>
+                <ul className="divide-y divide-border/50">
+                  {recipe.ingredients?.map((ing, i) => (
+                    <li key={i} className="flex items-baseline justify-between py-1.5 gap-2">
+                      <span className="text-foreground">{ing.name}</span>
+                      {(ing.amount || ing.unit) && (
+                        <span className="font-mono text-muted-foreground shrink-0 tabular-nums">
+                          {ing.amount ? `${ing.amount} ` : ""}
+                          {ing.unit || ""}
+                        </span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </div>
 
-            <div className="bg-secondary/50 p-3.5 rounded-xl border border-border/60">
-              <div className="flex items-center gap-1.5 font-semibold text-foreground mb-2 pb-1.5 border-b border-border/60">
-                <BookOpen className="w-3.5 h-3.5 text-muted-foreground" />
-                <span>Method</span>
+              <div className="bg-secondary/50 p-3.5 rounded-xl border border-border/60">
+                <div className="flex items-center gap-1.5 font-semibold text-foreground mb-2 pb-1.5 border-b border-border/60">
+                  <BookOpen className="w-3.5 h-3.5 text-muted-foreground" />
+                  <span>Method</span>
+                </div>
+                <ol className="space-y-2">
+                  {recipe.instructions?.map((step, i) => (
+                    <li key={i} className="flex items-start gap-2.5 leading-relaxed text-muted-foreground">
+                      <span className="w-5 h-5 rounded-full bg-foreground text-background font-semibold text-[10px] flex items-center justify-center shrink-0 mt-0.5 tabular-nums">
+                        {i + 1}
+                      </span>
+                      <span className="flex-1 text-foreground/90">{step}</span>
+                    </li>
+                  ))}
+                </ol>
               </div>
-              <ol className="space-y-2">
-                {recipe.instructions?.map((step, i) => (
-                  <li key={i} className="flex items-start gap-2.5 leading-relaxed text-muted-foreground">
-                    <span className="w-5 h-5 rounded-full bg-foreground text-background font-semibold text-[10px] flex items-center justify-center shrink-0 mt-0.5 tabular-nums">
-                      {i + 1}
-                    </span>
-                    <span className="flex-1 text-foreground/90">{step}</span>
-                  </li>
-                ))}
-              </ol>
             </div>
-          </div>
+          )
         )}
       </div>
     </div>

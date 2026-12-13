@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   buildWebSearchQueries,
   canonicalizeRecipeUrl,
@@ -10,6 +10,7 @@ import {
   normalizeRecipeCuisine,
   normalizeRecipeMealType,
   scoreWebCandidate,
+  searchWebResults,
 } from "../recipeSearchSources";
 
 describe("recipeSearchSources", () => {
@@ -172,5 +173,83 @@ describe("recipeSearchSources", () => {
     expect(isFastScrapeableRecipeUrl("https://www.indianhealthyrecipes.com/irani-chai/")).toBe(true);
     expect(isFastScrapeableRecipeUrl("https://www.recipetineats.com/chocolate-chip-cookies/")).toBe(true);
     expect(isFastScrapeableRecipeUrl("https://www.whiskaffair.com/irani-chai-recipe/")).toBe(true);
+  });
+
+  it("enforces shared timeoutMs budget across Serper failure and Brave fallback", async () => {
+    const calledProviders: string[] = [];
+
+    // 1. Slow Serper consumes most of the 600ms budget before failing -> Brave fallback skipped (<400ms remaining)
+    const slowFailFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("google.serper.dev")) {
+        calledProviders.push("serper");
+        await new Promise((r) => setTimeout(r, 280));
+        return new Response("Serper error", { status: 500 });
+      }
+      if (url.includes("api.search.brave.com")) {
+        calledProviders.push("brave");
+        return new Response(
+          JSON.stringify({
+            web: {
+              results: [
+                {
+                  url: "https://sallysbakingaddiction.com/brown-butter-cookies/",
+                  title: "Brown Butter Cookies",
+                },
+              ],
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response("Not found", { status: 404 });
+    });
+
+    const skippedRes = await searchWebResults({
+      query: "brown butter cookies",
+      num: 5,
+      serperApiKey: "serper-key",
+      braveApiKey: "brave-key",
+      fetchImpl: slowFailFetch as unknown as typeof fetch,
+      timeoutMs: 600,
+    });
+    expect(skippedRes.candidates).toHaveLength(0);
+    expect(calledProviders).toEqual(["serper"]);
+
+    // 2. Fast Serper failure leaves sufficient budget -> Brave fallback runs and succeeds
+    const fastFallbackFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("google.serper.dev")) {
+        return new Response("Serper error", { status: 500 });
+      }
+      if (url.includes("api.search.brave.com")) {
+        return new Response(
+          JSON.stringify({
+            web: {
+              results: [
+                {
+                  url: "https://sallysbakingaddiction.com/brown-butter-cookies/",
+                  title: "Brown Butter Cookies",
+                  description: "Chewy brown butter chocolate chip cookies.",
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response("Not found", { status: 404 });
+    });
+
+    const fallbackRes = await searchWebResults({
+      query: "brown butter cookies",
+      num: 5,
+      serperApiKey: "serper-key",
+      braveApiKey: "brave-key",
+      fetchImpl: fastFallbackFetch as unknown as typeof fetch,
+      timeoutMs: 1_200,
+    });
+    expect(fallbackRes.provider).toBe("brave");
+    expect(fallbackRes.candidates).toHaveLength(1);
   });
 });

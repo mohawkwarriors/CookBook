@@ -1,6 +1,10 @@
 import { searchEditorialFoodImages } from "./src/lib/editorialImageSearch";
 import { parseRecipeFromUrl } from "./src/lib/recipeUrlParser";
-import { generateRecipeFromPreferences, searchTopRecipes } from "./src/lib/geminiRecipes";
+import {
+  fetchRecipeDetails,
+  generateRecipeFromPreferences,
+  searchTopRecipes,
+} from "./src/lib/geminiRecipes";
 
 interface WorkerEnv {
   ASSETS: {
@@ -9,6 +13,23 @@ interface WorkerEnv {
   SERPER_API_KEY?: string;
   BRAVE_SEARCH_API_KEY?: string;
   GEMINI_API_KEY?: string;
+}
+
+function buildServerTimingHeader(timings?: {
+  web?: number;
+  gemini?: number;
+  urlResolve?: number;
+  tier3?: number;
+  total: number;
+}): string {
+  if (!timings) return "";
+  const parts: string[] = [];
+  if (typeof timings.web === "number") parts.push(`web;dur=${timings.web}`);
+  if (typeof timings.gemini === "number") parts.push(`gemini;dur=${timings.gemini}`);
+  if (typeof timings.urlResolve === "number") parts.push(`urlResolve;dur=${timings.urlResolve}`);
+  if (typeof timings.tier3 === "number") parts.push(`tier3;dur=${timings.tier3}`);
+  parts.push(`total;dur=${timings.total}`);
+  return parts.join(", ");
 }
 
 export default {
@@ -178,6 +199,58 @@ export default {
         geminiApiKey: env.GEMINI_API_KEY,
         serperApiKey: env.SERPER_API_KEY,
         braveApiKey: env.BRAVE_SEARCH_API_KEY,
+      });
+
+      const serverTiming = result.ok
+        ? buildServerTimingHeader(result.data?.searchMeta?.timingsMs)
+        : "";
+      const responseHeaders: Record<string, string> = {
+        "Cache-Control": "no-store",
+        ...(serverTiming ? { "Server-Timing": serverTiming } : {}),
+      };
+
+      return Response.json(result.ok ? result.data : { error: result.error }, {
+        status: result.status,
+        headers: responseHeaders,
+      });
+    }
+
+    if (normalizedPath === "/api/fetch-recipe-details") {
+      if (request.method === "OPTIONS") {
+        return new Response(null, {
+          status: 204,
+          headers: { Allow: "POST, OPTIONS", "Cache-Control": "no-store" },
+        });
+      }
+      if (request.method !== "POST") {
+        return Response.json(
+          { error: "Method not allowed. Use POST." },
+          { status: 405, headers: { Allow: "POST, OPTIONS", "Cache-Control": "no-store" } }
+        );
+      }
+
+      let body: Record<string, unknown> | null = null;
+      try {
+        body = (await request.json()) as Record<string, unknown> | null;
+      } catch {
+        return Response.json(
+          { error: "Invalid JSON request body." },
+          { status: 400, headers: { "Cache-Control": "no-store" } }
+        );
+      }
+
+      const result = await fetchRecipeDetails({
+        title: typeof body?.title === "string" ? body.title : "",
+        source: typeof body?.source === "string" ? body.source : undefined,
+        sourceUrl: typeof body?.sourceUrl === "string" ? body.sourceUrl : undefined,
+        description: typeof body?.description === "string" ? body.description : undefined,
+        cuisine: typeof body?.cuisine === "string" ? body.cuisine : undefined,
+        mealType: typeof body?.mealType === "string" ? body.mealType : undefined,
+        cookingTime: typeof body?.cookingTime === "number" ? body.cookingTime : undefined,
+        servings: typeof body?.servings === "number" ? body.servings : undefined,
+        keyTechnique: typeof body?.keyTechnique === "string" ? body.keyTechnique : undefined,
+        styleVariant: typeof body?.styleVariant === "string" ? body.styleVariant : undefined,
+        geminiApiKey: env.GEMINI_API_KEY,
       });
 
       return Response.json(result.ok ? result.data : { error: result.error }, {
