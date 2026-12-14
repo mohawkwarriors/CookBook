@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from "react";
-import { motion, AnimatePresence } from "motion/react";
+import { motion, AnimatePresence, useMotionValue, animate as animateMotion, useReducedMotion } from "motion/react";
 import {
   X,
   ChevronLeft,
@@ -22,7 +22,13 @@ import {
   getCleanIngredientDisplayName,
   getRecipeDefaultUnitSystem,
 } from "../lib/ingredientMeasurements";
+import {
+  APPLE_FLUID_SPRING,
+  APPLE_PROGRESS_SPRING,
+  REDUCED_MOTION_TRANSITION,
+} from "../lib/motionPresets";
 import IngredientGroupCards from "./IngredientGroupCards";
+import RollingNumber from "./RollingNumber";
 import StepTimerPill from "./StepTimerPill";
 import UnitSystemToggle from "./UnitSystemToggle";
 import { useBodyScrollLock } from "../hooks/useBodyScrollLock";
@@ -363,7 +369,18 @@ export default function CookingMode({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [isOpen, currentStep, totalSteps, showIngredients, isFinished]);
 
-  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const prefersReducedMotion = Boolean(useReducedMotion());
+  const swipeDragX = useMotionValue(0);
+  const touchStartRef = useRef<{ x: number; y: number; axis: "x" | "y" | null } | null>(null);
+
+  const snapSwipeBack = () => {
+    if (prefersReducedMotion) {
+      swipeDragX.set(0);
+      return;
+    }
+    animateMotion(swipeDragX, 0, APPLE_FLUID_SPRING);
+  };
+
   const handleTouchStart = (e: React.TouchEvent) => {
     if (showIngredients || e.touches.length !== 1) {
       touchStartRef.current = null;
@@ -372,23 +389,55 @@ export default function CookingMode({
     touchStartRef.current = {
       x: e.touches[0].clientX,
       y: e.touches[0].clientY,
+      axis: null,
     };
   };
+
+  const handleTouchMove = (e: React.TouchEvent) => {
+    const start = touchStartRef.current;
+    if (!start || showIngredients || e.touches.length !== 1 || prefersReducedMotion) return;
+
+    const dx = e.touches[0].clientX - start.x;
+    const dy = e.touches[0].clientY - start.y;
+
+    if (!start.axis) {
+      if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+      start.axis = Math.abs(dx) > Math.abs(dy) * 1.25 ? "x" : "y";
+    }
+
+    if (start.axis !== "x") return;
+
+    const atStartEdge = currentStep === 0 && !isFinished && dx > 0;
+    const atEndEdge = isFinished && dx < 0;
+    const resistance = atStartEdge || atEndEdge ? 0.22 : 0.65;
+    const clamped = Math.max(-110, Math.min(110, dx * resistance));
+    swipeDragX.set(clamped);
+  };
+
   const handleTouchEnd = (e: React.TouchEvent) => {
-    if (!touchStartRef.current || showIngredients || e.changedTouches.length !== 1) {
+    const start = touchStartRef.current;
+    if (!start || showIngredients || e.changedTouches.length !== 1) {
       touchStartRef.current = null;
+      snapSwipeBack();
       return;
     }
-    const deltaX = e.changedTouches[0].clientX - touchStartRef.current.x;
-    const deltaY = e.changedTouches[0].clientY - touchStartRef.current.y;
+    const deltaX = e.changedTouches[0].clientX - start.x;
+    const deltaY = e.changedTouches[0].clientY - start.y;
+    const wasHorizontal = start.axis === "x" || (Math.abs(deltaX) > 58 && Math.abs(deltaX) > Math.abs(deltaY) * 1.4);
     touchStartRef.current = null;
-    if (Math.abs(deltaX) > 65 && Math.abs(deltaX) > Math.abs(deltaY) * 1.6) {
+
+    if (wasHorizontal && Math.abs(deltaX) > 58) {
+      swipeDragX.set(0);
       if (deltaX < 0) handleNext();
       else handlePrev();
+    } else {
+      snapSwipeBack();
     }
   };
+
   const handleTouchCancel = () => {
     touchStartRef.current = null;
+    snapSwipeBack();
   };
 
   const toggleFullscreen = () => {
@@ -428,13 +477,13 @@ export default function CookingMode({
       tabIndex={-1}
       className="fixed inset-0 h-dvh z-[60] flex flex-col bg-background text-foreground select-none overflow-hidden pt-safe outline-none"
     >
-      {/* Ultra-crisp Top Linear Progress Bar */}
-      <div className="h-1 w-full bg-secondary shrink-0">
+      {/* Ultra-crisp Top Linear Progress Bar with Apple Spring */}
+      <div className="h-1 w-full bg-secondary shrink-0 overflow-hidden">
         <motion.div
           className="h-full bg-primary"
           initial={{ width: 0 }}
           animate={{ width: `${progressPercent}%` }}
-          transition={{ duration: 0.3, ease: "easeOut" }}
+          transition={prefersReducedMotion ? REDUCED_MOTION_TRANSITION : APPLE_PROGRESS_SPRING}
         />
       </div>
 
@@ -506,15 +555,19 @@ export default function CookingMode({
         </div>
       </header>
 
-      {/* Main Step Stage — safe flex centering (my-auto on inner wrapper prevents top clipping when overflowing) */}
+      {/* Main Step Stage — live mobile horizontal swipe + safe vertical scroll */}
       <div
         ref={stageScrollRef}
         className="flex-1 min-h-0 w-full overflow-y-auto overflow-x-hidden overscroll-contain flex flex-col touch-pan-y"
         onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
         onTouchCancel={handleTouchCancel}
       >
-        <div className="my-auto shrink-0 w-full max-w-3xl mx-auto px-4 sm:px-8 py-5 sm:py-6">
+        <motion.div
+          style={prefersReducedMotion ? undefined : { x: swipeDragX }}
+          className="my-auto shrink-0 w-full max-w-3xl mx-auto px-4 sm:px-8 py-5 sm:py-6 will-change-transform"
+        >
           <AnimatePresence
             mode="wait"
             initial={false}
@@ -552,10 +605,10 @@ export default function CookingMode({
             ) : !isFinished ? (
               <motion.div
                 key={currentStep}
-                initial={{ opacity: 0, x: direction * 24 }}
+                initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, x: direction * 34 }}
                 animate={{ opacity: 1, x: 0 }}
-                exit={{ opacity: 0, x: -direction * 24 }}
-                transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, x: -direction * 34 }}
+                transition={prefersReducedMotion ? REDUCED_MOTION_TRANSITION : APPLE_FLUID_SPRING}
                 className="space-y-5 sm:space-y-8"
               >
                 {/* Step Counter & Mark Complete Pill */}
@@ -717,14 +770,15 @@ export default function CookingMode({
               </motion.div>
             )}
           </AnimatePresence>
-        </div>
+        </motion.div>
       </div>
 
-      {/* Bottom Step Navigation Bar */}
+      {/* Bottom Step Navigation Bar (Buttons + Mobile Swipe Counter) */}
       <footer className="border-t border-border/80 px-3 sm:px-6 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] sm:py-4 shrink-0 bg-background">
         <div className="max-w-3xl mx-auto flex items-center justify-between gap-2 sm:gap-3">
-          <button
+          <motion.button
             type="button"
+            whileTap={prefersReducedMotion ? undefined : { scale: 0.95 }}
             onClick={handlePrev}
             disabled={currentStep === 0 && !isFinished}
             className="h-11 px-3.5 sm:px-5 rounded-full border border-border text-sm font-medium text-foreground hover:bg-secondary disabled:opacity-30 transition-colors flex items-center gap-1.5 cursor-pointer shrink-0"
@@ -732,13 +786,21 @@ export default function CookingMode({
             <ChevronLeft className="w-4 h-4 shrink-0" />
             <span className="sm:hidden">Prev</span>
             <span className="hidden sm:inline">Previous</span>
-          </button>
+          </motion.button>
 
-          {/* Compact Mobile Step Counter */}
+          {/* Compact Mobile Rolling Step Counter + Swipe Cue */}
           {!isFinished && totalSteps > 0 && (
-            <span className="sm:hidden font-mono text-xs font-medium text-muted-foreground tabular-nums whitespace-nowrap">
-              {currentStep + 1} / {totalSteps}
-            </span>
+            <div className="sm:hidden flex flex-col items-center leading-tight">
+              <span className="font-mono text-xs font-medium text-foreground tabular-nums whitespace-nowrap inline-flex items-center gap-1">
+                <RollingNumber
+                  value={currentStep + 1}
+                  reducedMotion={prefersReducedMotion}
+                  className="font-mono text-xs font-semibold tabular-nums"
+                />
+                <span className="text-muted-foreground">/ {totalSteps}</span>
+              </span>
+              <span className="text-[10px] text-muted-foreground/75">Swipe or tap</span>
+            </div>
           )}
 
           {/* Compact Step Dots (Tablet/Desktop) with touch-friendly hit area */}
@@ -760,7 +822,7 @@ export default function CookingMode({
                   aria-label={`Go to step ${idx + 1}`}
                 >
                   <span
-                    className={`block h-2 rounded-full transition-all ${
+                    className={`block h-2 rounded-full transition-all duration-300 ${
                       active
                         ? "w-6 bg-foreground"
                         : done
@@ -774,8 +836,9 @@ export default function CookingMode({
           </div>
 
           {totalSteps > 0 && !isFinished ? (
-            <button
+            <motion.button
               type="button"
+              whileTap={prefersReducedMotion ? undefined : { scale: 0.95 }}
               onClick={handleNext}
               className="h-11 px-4 sm:px-6 rounded-full bg-foreground text-background hover:opacity-85 text-sm font-medium transition-opacity flex items-center gap-1.5 cursor-pointer shrink-0"
             >
@@ -792,7 +855,7 @@ export default function CookingMode({
               ) : (
                 <ChevronRight className="w-4 h-4 shrink-0" />
               )}
-            </button>
+            </motion.button>
           ) : (
             <button
               type="button"

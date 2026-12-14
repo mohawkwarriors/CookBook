@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo, Suspense } from "react";
-import { motion, AnimatePresence } from "motion/react";
+import { motion, AnimatePresence, useMotionValue, useTransform, useReducedMotion } from "motion/react";
 import {
   X,
   Clock,
@@ -24,6 +24,14 @@ import RecipeIcon from "./RecipeIcon";
 import StepScheduleBar from "./StepScheduleBar";
 import IngredientGroupCards from "./IngredientGroupCards";
 import UnitSystemToggle from "./UnitSystemToggle";
+import RollingNumber from "./RollingNumber";
+import AnimatedCheckCircle from "./AnimatedCheckCircle";
+import {
+  APPLE_EASE,
+  APPLE_FLUID_SPRING,
+  APPLE_POP_SPRING,
+  REDUCED_MOTION_TRANSITION,
+} from "../lib/motionPresets";
 import { lazyWithRetry, ViewErrorBoundary } from "../lib/lazyWithRetry";
 
 const CookingMode = lazyWithRetry(() => import("./CookingMode"), "cooking-mode");
@@ -129,10 +137,33 @@ export default function RecipeModal({
   const overlayRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const ingredientsScrollRef = useRef<HTMLDivElement>(null);
+  const prefersReducedMotion = Boolean(useReducedMotion());
+  const bodyScrollY = useMotionValue(0);
+  const heroParallaxY = useTransform(bodyScrollY, [0, 320], [0, 26]);
+  const [showStickyTitle, setShowStickyTitle] = useState(false);
 
   useEffect(() => {
     setHeroImgFailed(false);
   }, [recipe?.imageUrl]);
+
+  useEffect(() => {
+    bodyScrollY.set(0);
+    setShowStickyTitle(false);
+    const el = bodyRef.current;
+    if (!isOpen || !el) return;
+
+    const handleScroll = () => {
+      const top = el.scrollTop;
+      bodyScrollY.set(top);
+      setShowStickyTitle((prev) => {
+        const next = top > 140;
+        return prev === next ? prev : next;
+      });
+    };
+
+    el.addEventListener("scroll", handleScroll, { passive: true });
+    return () => el.removeEventListener("scroll", handleScroll);
+  }, [isOpen, recipe?.id, bodyScrollY]);
 
   useBodyScrollLock(Boolean(isOpen && recipe));
 
@@ -561,8 +592,14 @@ export default function RecipeModal({
           id="recipe-modal-overlay"
           className="fixed inset-0 h-dvh z-50 flex flex-col bg-background overflow-hidden pt-safe print:bg-white outline-none"
         >
-          {/* Cook Well Sticky Top Breadcrumb Bar */}
-          <header className="sticky top-0 z-20 flex h-16 shrink-0 items-center justify-between gap-2 sm:gap-3 border-b border-border/80 bg-background/90 px-3 sm:px-4 md:px-6 backdrop-blur-md print:hidden">
+          {/* Cook Well Sticky Top Breadcrumb Bar with Apple iOS Large Title Collapse */}
+          <header
+            className={`sticky top-0 z-20 flex h-16 shrink-0 items-center justify-between gap-2 sm:gap-3 border-b px-3 sm:px-4 md:px-6 backdrop-blur-md transition-colors duration-300 print:hidden ${
+              showStickyTitle
+                ? "border-border/80 bg-background/92 shadow-[0_1px_0_rgba(0,0,0,0.03)]"
+                : "border-border/40 bg-background/85"
+            }`}
+          >
             <nav
               aria-label="Breadcrumb"
               className={`${
@@ -576,8 +613,23 @@ export default function RecipeModal({
               >
                 Recipes
               </button>
-              <ChevronRight className="w-3.5 h-3.5 shrink-0 text-muted-foreground/60 hidden sm:block" />
-              <span className="truncate font-medium text-foreground hidden sm:inline">{recipe.title}</span>
+              <motion.span
+                initial={false}
+                animate={{
+                  opacity: showStickyTitle ? 1 : 0,
+                  y: showStickyTitle || prefersReducedMotion ? 0 : 6,
+                }}
+                transition={
+                  prefersReducedMotion
+                    ? REDUCED_MOTION_TRANSITION
+                    : { duration: 0.28, ease: APPLE_EASE }
+                }
+                aria-hidden={!showStickyTitle}
+                className="min-w-0 flex items-center gap-1.5 overflow-hidden"
+              >
+                <ChevronRight className="w-3.5 h-3.5 shrink-0 text-muted-foreground/60" />
+                <span className="truncate font-medium text-foreground">{recipe.title}</span>
+              </motion.span>
             </nav>
 
             {showDeleteConfirm && (
@@ -588,12 +640,13 @@ export default function RecipeModal({
 
             <div className="flex shrink-0 items-center gap-1.5 sm:gap-2 ml-auto">
               {shareUrl && (
-                <button
+                <motion.button
                   type="button"
+                  whileTap={prefersReducedMotion ? undefined : { scale: 0.93 }}
                   onClick={handleShareRecipe}
                   className={`${
                     showDeleteConfirm ? "hidden sm:inline-flex" : "inline-flex"
-                  } items-center justify-center gap-1.5 h-9 w-9 sm:w-auto sm:px-3.5 rounded-full border text-xs sm:text-sm font-medium transition-colors cursor-pointer ${
+                  } items-center justify-center gap-1.5 h-9 w-9 sm:w-auto sm:px-3.5 rounded-full border text-xs sm:text-sm font-medium transition-colors duration-200 cursor-pointer ${
                     linkCopied
                       ? "border-foreground bg-secondary text-foreground"
                       : "border-border bg-background text-foreground hover:bg-secondary"
@@ -601,24 +654,45 @@ export default function RecipeModal({
                   title={linkCopied ? "Link copied" : "Share or copy recipe link"}
                   aria-label={linkCopied ? "Recipe link copied" : "Share recipe link"}
                 >
-                  {linkCopied ? (
-                    <Check className="w-3.5 h-3.5 text-primary-dark" />
-                  ) : (
-                    <Share2 className="w-3.5 h-3.5" />
-                  )}
+                  <AnimatePresence mode="wait" initial={false}>
+                    {linkCopied ? (
+                      <motion.span
+                        key="copied-icon"
+                        initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.65 }}
+                        animate={{ opacity: 1, scale: 1 }}
+                        exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.65 }}
+                        transition={prefersReducedMotion ? REDUCED_MOTION_TRANSITION : APPLE_POP_SPRING}
+                        className="inline-flex items-center justify-center"
+                      >
+                        <Check className="w-3.5 h-3.5 text-primary-dark dark:text-primary" strokeWidth={2.75} />
+                      </motion.span>
+                    ) : (
+                      <motion.span
+                        key="share-icon"
+                        initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.75 }}
+                        animate={{ opacity: 1, scale: 1 }}
+                        exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.75 }}
+                        transition={{ duration: 0.16, ease: APPLE_EASE }}
+                        className="inline-flex items-center justify-center"
+                      >
+                        <Share2 className="w-3.5 h-3.5" />
+                      </motion.span>
+                    )}
+                  </AnimatePresence>
                   <span className="hidden sm:inline">{linkCopied ? "Copied" : "Share"}</span>
-                </button>
+                </motion.button>
               )}
 
               {onBookmark && (
-                <button
+                <motion.button
                   type="button"
+                  whileTap={prefersReducedMotion ? undefined : { scale: 0.93 }}
                   onClick={(e) => onBookmark(recipe, e.currentTarget)}
                   aria-haspopup="menu"
                   aria-expanded={isBookmarkMenuOpen}
                   className={`${
                     showDeleteConfirm ? "hidden sm:inline-flex" : "inline-flex"
-                  } items-center justify-center gap-1.5 h-9 w-9 sm:w-auto sm:px-3.5 rounded-full border text-xs sm:text-sm font-medium transition-colors cursor-pointer ${
+                  } items-center justify-center gap-1.5 h-9 w-9 sm:w-auto sm:px-3.5 rounded-full border text-xs sm:text-sm font-medium transition-colors duration-200 cursor-pointer ${
                     isBookmarked || isBookmarkMenuOpen
                       ? "border-foreground bg-secondary text-foreground"
                       : "border-border bg-background text-foreground hover:bg-secondary"
@@ -626,11 +700,22 @@ export default function RecipeModal({
                   title={isBookmarked ? "Saved in collection" : "Save to collection"}
                   aria-label={isBookmarked ? "Saved in collection" : "Save to collection"}
                 >
-                  <Bookmark
-                    className={`w-3.5 h-3.5 ${isBookmarked ? "fill-primary text-primary-dark" : ""}`}
-                  />
+                  <motion.span
+                    initial={false}
+                    animate={
+                      prefersReducedMotion
+                        ? { scale: 1 }
+                        : { scale: isBookmarked ? [1, 1.3, 0.94, 1] : 1 }
+                    }
+                    transition={prefersReducedMotion ? REDUCED_MOTION_TRANSITION : APPLE_POP_SPRING}
+                    className="inline-flex items-center justify-center"
+                  >
+                    <Bookmark
+                      className={`w-3.5 h-3.5 ${isBookmarked ? "fill-primary text-primary-dark dark:text-primary" : ""}`}
+                    />
+                  </motion.span>
                   <span className="hidden sm:inline">{isBookmarked ? "Saved" : "Save"}</span>
-                </button>
+                </motion.button>
               )}
 
               <button
@@ -769,26 +854,31 @@ export default function RecipeModal({
           <div ref={bodyRef} className="flex-1 min-h-0 overflow-y-auto overscroll-contain print:overflow-visible">
             <motion.div
               id="recipe-modal-card"
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
+              initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 14, scale: 0.985 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              transition={prefersReducedMotion ? REDUCED_MOTION_TRANSITION : APPLE_FLUID_SPRING}
               className="max-w-5xl mx-auto px-4 sm:px-6 md:px-8 pt-8 pb-[max(2.5rem,env(safe-area-inset-bottom,0px))] md:py-12 space-y-10 md:space-y-14"
             >
               {/* Hero Split */}
               <section className="grid grid-cols-1 md:grid-cols-12 gap-8 md:gap-10 items-start">
                 <div className="md:col-span-5">
                   <div className="aspect-[4/3] md:aspect-[4/5] w-full rounded-2xl overflow-hidden bg-muted border border-border/60">
-                    {recipe.imageUrl && !heroImgFailed ? (
-                      <img
-                        src={recipe.imageUrl}
-                        alt={recipe.title}
-                        referrerPolicy="no-referrer"
-                        onError={() => setHeroImgFailed(true)}
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <RecipeIcon recipe={recipe} variant="cover" className="w-full h-full" />
-                    )}
+                    <motion.div
+                      style={prefersReducedMotion ? undefined : { y: heroParallaxY }}
+                      className="w-full h-full will-change-transform"
+                    >
+                      {recipe.imageUrl && !heroImgFailed ? (
+                        <img
+                          src={recipe.imageUrl}
+                          alt={recipe.title}
+                          referrerPolicy="no-referrer"
+                          onError={() => setHeroImgFailed(true)}
+                          className="w-full h-full object-cover scale-[1.04]"
+                        />
+                      ) : (
+                        <RecipeIcon recipe={recipe} variant="cover" className="w-full h-full" />
+                      )}
+                    </motion.div>
                   </div>
                 </div>
 
@@ -941,29 +1031,36 @@ export default function RecipeModal({
 
                     {/* Compact Cook Well Servings Stepper Pill */}
                     <div className="inline-flex items-center gap-1 rounded-full border border-border bg-secondary/60 p-1 print:hidden">
-                      <button
+                      <motion.button
                         type="button"
+                        whileTap={prefersReducedMotion ? undefined : { scale: 0.88 }}
                         onClick={() => servings > 1 && setServings((s) => s - 1)}
                         disabled={servings <= 1}
                         className="w-9 h-9 sm:w-8 sm:h-8 rounded-full flex items-center justify-center text-foreground hover:bg-background disabled:opacity-30 transition-colors cursor-pointer"
                         aria-label="Decrease servings"
                       >
                         <Minus className="w-3.5 h-3.5" />
-                      </button>
+                      </motion.button>
                       <span
-                        className="px-2 text-xs font-semibold tabular-nums text-foreground whitespace-nowrap"
+                        className="px-2 text-xs font-semibold tabular-nums text-foreground whitespace-nowrap inline-flex items-center gap-1"
                         aria-live="polite"
                       >
-                        {servings} {servings === 1 ? "serving" : "servings"}
+                        <RollingNumber
+                          value={servings}
+                          reducedMotion={prefersReducedMotion}
+                          className="text-xs font-semibold tabular-nums"
+                        />
+                        <span>{servings === 1 ? "serving" : "servings"}</span>
                       </span>
-                      <button
+                      <motion.button
                         type="button"
+                        whileTap={prefersReducedMotion ? undefined : { scale: 0.88 }}
                         onClick={() => setServings((s) => s + 1)}
                         className="w-9 h-9 sm:w-8 sm:h-8 rounded-full flex items-center justify-center text-foreground hover:bg-background transition-colors cursor-pointer"
                         aria-label="Increase servings"
                       >
                         <Plus className="w-3.5 h-3.5" />
-                      </button>
+                      </motion.button>
                     </div>
                   </div>
 
@@ -1049,36 +1146,36 @@ export default function RecipeModal({
                                 type="button"
                                 aria-pressed={isCompleted}
                                 onClick={() => toggleIngredientComplete(originalIdx)}
-                                className="w-full flex items-start justify-between gap-3 py-3 text-left cursor-pointer select-none group hover:bg-secondary/40 px-2 rounded-lg transition-colors focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-[-2px]"
+                                className="w-full flex items-start justify-between gap-3 py-3 text-left cursor-pointer select-none group hover:bg-secondary/40 active:scale-[0.995] px-2 rounded-lg transition-all duration-150 focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-[-2px]"
                               >
                                 <span className="flex items-start gap-3 min-w-0 flex-1">
+                                  <AnimatedCheckCircle checked={isCompleted} />
                                   <span
-                                    className={`w-[18px] h-[18px] sm:w-4 sm:h-4 mt-[2px] rounded-full shrink-0 flex items-center justify-center border transition-colors ${
+                                    className={`text-[15px] sm:text-sm leading-snug break-words transition-all duration-300 ${
                                       isCompleted
-                                        ? "bg-primary border-primary text-primary-foreground"
-                                        : "border-neutral-300 dark:border-neutral-600 group-hover:border-foreground"
-                                    }`}
-                                  >
-                                    {isCompleted && <Check className="w-3 h-3 sm:w-2.5 sm:h-2.5" strokeWidth={3.5} />}
-                                  </span>
-                                  <span
-                                    className={`text-[15px] sm:text-sm leading-snug break-words transition-colors ${
-                                      isCompleted
-                                        ? "line-through text-muted-foreground"
-                                        : "text-foreground"
+                                        ? "line-through text-muted-foreground opacity-70"
+                                        : "text-foreground opacity-100"
                                     }`}
                                   >
                                     {formatCleanIngredientName(displayName, ing)}
                                   </span>
                                 </span>
                                 {qtyText && (
-                                  <span
-                                    className={`font-mono text-sm leading-snug mt-[1px] font-medium tabular-nums text-right whitespace-nowrap shrink-0 ${
+                                  <motion.span
+                                    key={qtyText}
+                                    initial={prefersReducedMotion ? false : { opacity: 0.45, y: -3 }}
+                                    animate={{ opacity: isCompleted ? 0.55 : 1, y: 0 }}
+                                    transition={
+                                      prefersReducedMotion
+                                        ? REDUCED_MOTION_TRANSITION
+                                        : { duration: 0.22, ease: APPLE_EASE }
+                                    }
+                                    className={`font-mono text-sm leading-snug mt-[1px] font-medium tabular-nums text-right whitespace-nowrap shrink-0 transition-colors duration-200 ${
                                       isCompleted ? "text-muted-foreground" : "text-foreground/85"
                                     }`}
                                   >
                                     {qtyText}
-                                  </span>
+                                  </motion.span>
                                 )}
                               </button>
                             </li>

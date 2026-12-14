@@ -826,15 +826,23 @@ export default function RecipeFormModal({
                     cancelInFlightScrape();
                     setActiveTab(id as AddRecipeTab);
                   }}
-                  className={`flex-1 sm:flex-initial min-h-11 sm:min-h-0 sm:h-9 px-2 sm:px-4 rounded-full text-xs font-medium whitespace-nowrap flex items-center justify-center gap-1 sm:gap-1.5 transition-all cursor-pointer ${
+                  className={`relative flex-1 sm:flex-initial min-h-11 sm:min-h-0 sm:h-9 px-2 sm:px-4 rounded-full text-xs font-medium whitespace-nowrap flex items-center justify-center gap-1 sm:gap-1.5 transition-colors duration-200 cursor-pointer ${
                     active
-                      ? "bg-foreground text-background shadow-xs"
+                      ? "text-background"
                       : "text-muted-foreground hover:text-foreground"
                   }`}
                 >
-                  <Icon className="w-3.5 h-3.5 shrink-0" />
-                  <span className="sm:hidden">{mobileLabel}</span>
-                  <span className="hidden sm:inline">{label}</span>
+                  {active && (
+                    <motion.span
+                      layoutId="add-recipe-tab-pill"
+                      transition={{ type: "spring", stiffness: 300, damping: 30, mass: 0.9 }}
+                      className="absolute inset-0 rounded-full bg-foreground shadow-xs"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <Icon className="relative z-10 w-3.5 h-3.5 shrink-0" />
+                  <span className="relative z-10 sm:hidden">{mobileLabel}</span>
+                  <span className="relative z-10 hidden sm:inline">{label}</span>
                 </button>
               );
             })}

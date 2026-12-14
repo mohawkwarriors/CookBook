@@ -1,5 +1,7 @@
-import React from "react";
+import React, { useId } from "react";
+import { motion, useReducedMotion } from "motion/react";
 import type { MeasurementSystem } from "../types";
+import { APPLE_SEGMENT_SPRING, REDUCED_MOTION_TRANSITION } from "../lib/motionPresets";
 
 interface UnitSystemToggleProps {
   value: MeasurementSystem;
@@ -21,6 +23,9 @@ export default function UnitSystemToggle({
   size = "md",
   className = "",
 }: UnitSystemToggleProps) {
+  const toggleId = useId();
+  const prefersReducedMotion = Boolean(useReducedMotion());
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
       e.preventDefault();
@@ -50,17 +55,25 @@ export default function UnitSystemToggle({
                 : `Switch ingredients to ${opt.label.toLowerCase()}`
             }
             onClick={() => onChange(opt.id)}
-            className={`rounded-full font-medium transition-all cursor-pointer whitespace-nowrap select-none focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-1 ${
+            className={`relative rounded-full font-medium transition-colors duration-200 cursor-pointer whitespace-nowrap select-none focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-1 ${
               size === "sm"
                 ? "h-6 px-2.5 text-[11px]"
                 : "h-7 px-3 text-xs"
             } ${
               active
-                ? "bg-foreground text-background shadow-xs"
+                ? "text-background"
                 : "text-muted-foreground hover:text-foreground"
             }`}
           >
-            {opt.label}
+            {active && (
+              <motion.span
+                layoutId={`unit-toggle-pill-${toggleId}`}
+                transition={prefersReducedMotion ? REDUCED_MOTION_TRANSITION : APPLE_SEGMENT_SPRING}
+                className="absolute inset-0 rounded-full bg-foreground shadow-xs"
+                aria-hidden="true"
+              />
+            )}
+            <span className="relative z-10">{opt.label}</span>
           </button>
         );
       })}

@@ -44,6 +44,7 @@ import {
   sanitizeIngredientForStorage,
 } from "./lib/ingredientMeasurements";
 import { enrichRecipeMeasurementsWithAI } from "./lib/ingredientMeasurementsClient";
+import { APPLE_SEGMENT_SPRING } from "./lib/motionPresets";
 import {
   BookOpen,
   Plus,
@@ -2622,12 +2623,20 @@ export default function App() {
                   if (id === "addRecipe" || id === "recipes") setDraftRecipe(null);
                   navigate(path);
                 }}
-                className={`flex flex-col items-center gap-1 py-1 px-3 rounded-xl transition-colors cursor-pointer ${
+                className={`relative flex flex-col items-center gap-1 py-1.5 px-5 rounded-full transition-colors duration-200 cursor-pointer ${
                   active ? "text-foreground" : "text-muted-foreground"
                 }`}
               >
-                <Icon className={`w-5 h-5 ${active ? "stroke-[2.2]" : "stroke-[1.7]"}`} />
-                <span className="text-[11px] font-medium">{label}</span>
+                {active && (
+                  <motion.span
+                    layoutId="mobile-bottom-nav-pill"
+                    transition={APPLE_SEGMENT_SPRING}
+                    className="absolute inset-0 rounded-full bg-secondary/90 border border-border/60"
+                    aria-hidden="true"
+                  />
+                )}
+                <Icon className={`relative z-10 w-5 h-5 ${active ? "stroke-[2.2]" : "stroke-[1.7]"}`} />
+                <span className="relative z-10 text-[11px] font-medium">{label}</span>
               </button>
             );
           })}

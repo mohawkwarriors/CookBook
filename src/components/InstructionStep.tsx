@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from "react";
-import { motion } from "motion/react";
-import { Check, Clock } from "lucide-react";
+import { motion, useReducedMotion } from "motion/react";
+import { Clock } from "lucide-react";
 import { ComputedStepTiming, formatDurationShort } from "../lib/stepScheduler";
 import { extractTimeInSeconds, playTimerChime, primeTimerChime } from "../lib/stepTimer";
+import { APPLE_EASE, APPLE_POP_SPRING, REDUCED_MOTION_TRANSITION } from "../lib/motionPresets";
 import StepTimerPill from "./StepTimerPill";
 
 interface InstructionStepProps {
@@ -27,6 +28,7 @@ export default function InstructionStep({
   scheduledTiming,
   onToggleComplete,
 }: InstructionStepProps) {
+  const prefersReducedMotion = Boolean(useReducedMotion());
   const initialTime = extractTimeInSeconds(step);
 
   const [timeLeft, setTimeLeft] = useState(initialTime || 0);
@@ -94,21 +96,45 @@ export default function InstructionStep({
           onToggleComplete();
         }
       }}
-      whileTap={{ scale: 0.996 }}
+      whileTap={prefersReducedMotion ? undefined : { scale: 0.996 }}
     >
       <div className="flex items-start gap-4">
-        {/* Step Number / Completed Check Circle */}
+        {/* Step Number / Completed SVG Check Circle */}
         <motion.div
-          animate={{ scale: isCompleted ? [1, 1.18, 1] : 1 }}
-          transition={{ duration: 0.2 }}
-          className={`mt-0.5 w-7 h-7 rounded-full shrink-0 select-none flex items-center justify-center text-xs font-semibold tabular-nums transition-all ${
+          animate={
+            prefersReducedMotion
+              ? { scale: 1 }
+              : { scale: isCompleted ? [0.88, 1.16, 1] : 1 }
+          }
+          transition={prefersReducedMotion ? REDUCED_MOTION_TRANSITION : APPLE_POP_SPRING}
+          className={`mt-0.5 w-7 h-7 rounded-full shrink-0 select-none flex items-center justify-center text-xs font-semibold tabular-nums transition-colors duration-200 ${
             isCompleted
               ? "bg-primary text-primary-foreground border border-primary"
               : "bg-foreground text-background border border-foreground"
           }`}
         >
           {isCompleted ? (
-            <Check className="w-3.5 h-3.5" strokeWidth={3} />
+            <svg
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={2.75}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              className="w-3.5 h-3.5"
+              aria-hidden="true"
+            >
+              <motion.path
+                d="M3 8.5 L6.5 12 L13 4.5"
+                initial={prefersReducedMotion ? false : { pathLength: 0, opacity: 0 }}
+                animate={{ pathLength: 1, opacity: 1 }}
+                transition={
+                  prefersReducedMotion
+                    ? REDUCED_MOTION_TRANSITION
+                    : { duration: 0.24, ease: APPLE_EASE }
+                }
+              />
+            </svg>
           ) : (
             stepNumber ?? idx + 1
           )}

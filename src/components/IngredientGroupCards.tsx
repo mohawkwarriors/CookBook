@@ -1,8 +1,10 @@
 import React, { useId } from "react";
-import { motion, AnimatePresence } from "motion/react";
+import { motion, AnimatePresence, useReducedMotion } from "motion/react";
 import { Check, ChevronDown } from "lucide-react";
 import type { Ingredient } from "../types";
 import { IngredientGroup } from "../lib/recipeComponents";
+import { APPLE_EASE, REDUCED_MOTION_TRANSITION } from "../lib/motionPresets";
+import AnimatedCheckCircle from "./AnimatedCheckCircle";
 
 interface IngredientGroupCardsProps {
   groups: IngredientGroup[];
@@ -28,6 +30,7 @@ export default function IngredientGroupCards({
   compact = false,
 }: IngredientGroupCardsProps) {
   const instanceId = useId();
+  const prefersReducedMotion = Boolean(useReducedMotion());
 
   return (
     <div className={compact ? "space-y-3" : "space-y-3.5"}>
@@ -44,7 +47,7 @@ export default function IngredientGroupCards({
           <section
             key={group.id}
             data-ing-group-id={group.id}
-            className={`rounded-2xl border overflow-hidden transition-colors ${
+            className={`rounded-2xl border overflow-hidden transition-colors duration-300 ${
               isGroupDone
                 ? "border-primary/40 bg-secondary/30"
                 : "border-border bg-card/70"
@@ -59,7 +62,7 @@ export default function IngredientGroupCards({
               className="w-full px-3.5 py-2.5 bg-secondary/55 hover:bg-secondary/85 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-[-2px]"
             >
               <span
-                className={`text-sm font-semibold tracking-tight transition-colors ${
+                className={`text-sm font-semibold tracking-tight transition-colors duration-200 ${
                   isGroupDone
                     ? "text-muted-foreground line-through"
                     : "text-foreground"
@@ -70,7 +73,7 @@ export default function IngredientGroupCards({
 
               <span className="flex items-center gap-2 shrink-0">
                 <span
-                  className={`inline-flex items-center gap-1 text-[11px] font-mono tabular-nums px-2 py-0.5 rounded-full border transition-colors ${
+                  className={`inline-flex items-center gap-1 text-[11px] font-mono tabular-nums px-2 py-0.5 rounded-full border transition-colors duration-200 ${
                     isGroupDone
                       ? "bg-primary/15 text-primary-dark dark:text-primary border-primary/30 font-semibold"
                       : "bg-card/80 text-muted-foreground border-border/70"
@@ -88,7 +91,7 @@ export default function IngredientGroupCards({
                   )}
                 </span>
                 <ChevronDown
-                  className={`w-4 h-4 text-muted-foreground transition-transform duration-200 print:hidden ${
+                  className={`w-4 h-4 text-muted-foreground transition-transform duration-250 print:hidden ${
                     isCollapsed ? "-rotate-90" : ""
                   }`}
                 />
@@ -103,7 +106,11 @@ export default function IngredientGroupCards({
                   initial={{ height: 0, opacity: 0 }}
                   animate={{ height: "auto", opacity: 1 }}
                   exit={{ height: 0, opacity: 0 }}
-                  transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                  transition={
+                    prefersReducedMotion
+                      ? REDUCED_MOTION_TRANSITION
+                      : { duration: 0.24, ease: APPLE_EASE }
+                  }
                   className="overflow-hidden border-t border-border/70 bg-card/40 print:!h-auto print:!opacity-100"
                 >
                   <ul className="divide-y divide-border/60">
@@ -126,25 +133,15 @@ export default function IngredientGroupCards({
                             onClick={() => onToggleIngredient(item.originalIdx)}
                             className={`w-full flex items-start justify-between gap-3 ${
                               compact ? "px-3.5 py-3 sm:py-2.5" : "px-3.5 py-3 sm:py-2.5"
-                            } text-left group hover:bg-secondary/45 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-[-2px]`}
+                            } text-left group hover:bg-secondary/45 active:scale-[0.995] transition-all duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-[-2px]`}
                           >
                             <span className="flex items-start gap-3 min-w-0 flex-1">
+                              <AnimatedCheckCircle checked={isCompleted} />
                               <span
-                                className={`w-[18px] h-[18px] sm:w-4 sm:h-4 mt-[2px] rounded-full shrink-0 flex items-center justify-center border transition-colors ${
+                                className={`text-[15px] sm:text-sm leading-snug break-words transition-all duration-300 ${
                                   isCompleted
-                                    ? "bg-primary border-primary text-primary-foreground"
-                                    : "border-neutral-300 dark:border-neutral-600 group-hover:border-foreground"
-                                }`}
-                              >
-                                {isCompleted && (
-                                  <Check className="w-3 h-3 sm:w-2.5 sm:h-2.5" strokeWidth={3.5} />
-                                )}
-                              </span>
-                              <span
-                                className={`text-[15px] sm:text-sm leading-snug break-words transition-colors ${
-                                  isCompleted
-                                    ? "line-through text-muted-foreground"
-                                    : "text-foreground"
+                                    ? "line-through text-muted-foreground opacity-70"
+                                    : "text-foreground opacity-100"
                                 }`}
                               >
                                 {label}
@@ -152,15 +149,23 @@ export default function IngredientGroupCards({
                             </span>
 
                             {qtyText && (
-                              <span
-                                className={`font-mono text-sm leading-snug mt-[1px] font-semibold tabular-nums text-right whitespace-nowrap shrink-0 ${
+                              <motion.span
+                                key={qtyText}
+                                initial={prefersReducedMotion ? false : { opacity: 0.45, y: -3 }}
+                                animate={{ opacity: isCompleted ? 0.55 : 1, y: 0 }}
+                                transition={
+                                  prefersReducedMotion
+                                    ? REDUCED_MOTION_TRANSITION
+                                    : { duration: 0.22, ease: APPLE_EASE }
+                                }
+                                className={`font-mono text-sm leading-snug mt-[1px] font-semibold tabular-nums text-right whitespace-nowrap shrink-0 transition-colors duration-200 ${
                                   isCompleted
                                     ? "text-muted-foreground"
                                     : "text-foreground/85"
                                 }`}
                               >
                                 {qtyText}
-                              </span>
+                              </motion.span>
                             )}
                           </button>
                         </li>

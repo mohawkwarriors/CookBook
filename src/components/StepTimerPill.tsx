@@ -2,6 +2,12 @@ import React from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { CheckCircle2, Clock, Pause, Play, RotateCcw } from "lucide-react";
 import { formatTimerSeconds } from "../lib/stepTimer";
+import {
+  APPLE_EASE,
+  APPLE_FLUID_SPRING,
+  APPLE_POP_SPRING,
+} from "../lib/motionPresets";
+import RollingNumber from "./RollingNumber";
 
 interface StepTimerPillProps {
   initialTime: number;
@@ -13,90 +19,9 @@ interface StepTimerPillProps {
   onReset: (e: React.MouseEvent) => void;
 }
 
-const DIGITS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
-
-// Apple HIG critically damped weighted spring (~520ms settle, zero bounce)
-const CURTAIN_SPRING = {
-  type: "spring" as const,
-  stiffness: 200,
-  damping: 28,
-  mass: 1.05,
-};
-
-const RESET_SPRING = {
-  type: "spring" as const,
-  stiffness: 260,
-  damping: 25,
-};
-
-const DIGIT_EASE = [0.22, 1, 0.36, 1] as const;
-
-function RollingTimerDigits({
-  value,
-  reducedMotion,
-  textClassName = "text-sm",
-}: {
-  value: string;
-  reducedMotion: boolean;
-  textClassName?: string;
-}) {
-  if (reducedMotion) {
-    return (
-      <span className={`font-mono ${textClassName} font-semibold tabular-nums`}>
-        {value}
-      </span>
-    );
-  }
-
-  return (
-    <span
-      className={`inline-flex items-center font-mono ${textClassName} font-semibold tabular-nums`}
-      aria-label={value}
-    >
-      {value.split("").map((ch, idx) => {
-        if (ch === ":") {
-          return (
-            <span
-              key={`sep-${idx}`}
-              aria-hidden="true"
-              className="inline-block px-[0.5px] leading-[1.25em]"
-            >
-              :
-            </span>
-          );
-        }
-        const digit = Number(ch);
-        if (!Number.isFinite(digit)) {
-          return (
-            <span key={`ch-${idx}`} aria-hidden="true">
-              {ch}
-            </span>
-          );
-        }
-        return (
-          <span
-            key={`slot-${value.length}-${idx}`}
-            aria-hidden="true"
-            className="relative inline-block h-[1.25em] w-[0.64em] overflow-hidden text-center leading-[1.25em] align-bottom"
-          >
-            <motion.span
-              initial={false}
-              animate={{ y: `${-digit * 1.25}em` }}
-              transition={{ duration: 0.38, ease: DIGIT_EASE }}
-              className="flex flex-col will-change-transform"
-            >
-              {DIGITS.map((d) => (
-                <span key={d} className="block h-[1.25em] leading-[1.25em]">
-                  {d}
-                </span>
-              ))}
-            </motion.span>
-          </span>
-        );
-      })}
-    </span>
-  );
-}
+const CURTAIN_SPRING = APPLE_FLUID_SPRING;
+const RESET_SPRING = APPLE_POP_SPRING;
+const DIGIT_EASE = APPLE_EASE;
 
 export default function StepTimerPill({
   initialTime,
@@ -270,10 +195,10 @@ export default function StepTimerPill({
                     : "text-muted-foreground"
                 }`}
               />
-              <RollingTimerDigits
+              <RollingNumber
                 value={formattedTime}
                 reducedMotion={prefersReducedMotion}
-                textClassName={timeTextClass}
+                className={`font-mono ${timeTextClass} font-semibold tabular-nums`}
               />
             </>
           )}

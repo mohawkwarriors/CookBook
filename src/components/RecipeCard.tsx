@@ -1,8 +1,10 @@
 import React, { useState, useEffect, memo } from "react";
+import { motion, useReducedMotion } from "motion/react";
 import { Clock, ChevronRight, Bookmark } from "lucide-react";
 import { Recipe } from "../types";
 import RecipeIcon from "./RecipeIcon";
 import { formatTime, getMealTypeColor } from "../lib/utils";
+import { APPLE_POP_SPRING, REDUCED_MOTION_TRANSITION } from "../lib/motionPresets";
 
 export type CardImagePriority = "lcp" | "eager" | "lazy";
 
@@ -31,6 +33,7 @@ const RecipeCard = memo(function RecipeCard({
   onBookmark,
   imagePriority = "lazy",
 }: RecipeCardProps) {
+  const prefersReducedMotion = Boolean(useReducedMotion());
   const [imgFailed, setImgFailed] = useState(false);
 
   useEffect(() => {
@@ -54,7 +57,7 @@ const RecipeCard = memo(function RecipeCard({
 
   if (viewMode === "list") {
     return (
-      <article className="relative group flex items-center gap-3.5 p-2.5 rounded-xl border border-border/80 bg-card hover:bg-secondary/60 hover:border-foreground/15 active:scale-[0.992] transition-all select-none has-[a:focus-visible]:outline-2 has-[a:focus-visible]:outline-ring has-[a:focus-visible]:outline-offset-2">
+      <article className="relative group flex items-center gap-3.5 p-2.5 rounded-xl border border-border/80 bg-card hover:bg-secondary/60 hover:border-foreground/15 active:scale-[0.99] transition-all duration-200 select-none has-[a:focus-visible]:outline-2 has-[a:focus-visible]:outline-ring has-[a:focus-visible]:outline-offset-2">
         <div className="w-14 h-14 shrink-0 overflow-hidden rounded-lg bg-muted relative">
           {hasImage ? (
             <img
@@ -65,7 +68,7 @@ const RecipeCard = memo(function RecipeCard({
               fetchPriority={imgFetchPriorityAttr}
               decoding="async"
               onError={() => setImgFailed(true)}
-              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300 ease-out"
+              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-400 ease-out"
             />
           ) : (
             <RecipeIcon recipe={recipe} variant="compact" className="w-full h-full" />
@@ -102,8 +105,9 @@ const RecipeCard = memo(function RecipeCard({
         </div>
 
         {onBookmark && (
-          <button
+          <motion.button
             type="button"
+            whileTap={prefersReducedMotion ? undefined : { scale: 0.88 }}
             onClick={(e) => {
               e.stopPropagation();
               onBookmark(recipe, e.currentTarget);
@@ -118,10 +122,21 @@ const RecipeCard = memo(function RecipeCard({
             title={isBookmarked ? "Saved in collection" : "Save to collection"}
             aria-label={isBookmarked ? "Manage collections for this recipe" : "Save to collection"}
           >
-            <Bookmark
-              className={`w-4 h-4 ${isBookmarked ? "fill-foreground text-foreground" : ""}`}
-            />
-          </button>
+            <motion.span
+              initial={false}
+              animate={
+                prefersReducedMotion
+                  ? { scale: 1 }
+                  : { scale: isBookmarked ? [1, 1.28, 0.94, 1] : 1 }
+              }
+              transition={prefersReducedMotion ? REDUCED_MOTION_TRANSITION : APPLE_POP_SPRING}
+              className="inline-flex items-center justify-center"
+            >
+              <Bookmark
+                className={`w-4 h-4 ${isBookmarked ? "fill-foreground text-foreground" : ""}`}
+              />
+            </motion.span>
+          </motion.button>
         )}
 
         <ChevronRight className="w-4 h-4 text-muted-foreground/50 group-hover:text-foreground group-hover:translate-x-0.5 transition-all shrink-0 mr-1" />
@@ -130,7 +145,7 @@ const RecipeCard = memo(function RecipeCard({
   }
 
   return (
-    <article className="relative group flex flex-col select-none h-full rounded-xl active:scale-[0.985] transition-transform duration-100 has-[a:focus-visible]:outline-2 has-[a:focus-visible]:outline-ring has-[a:focus-visible]:outline-offset-2">
+    <article className="relative group flex flex-col select-none h-full rounded-xl active:scale-[0.98] transition-transform duration-150 ease-out has-[a:focus-visible]:outline-2 has-[a:focus-visible]:outline-ring has-[a:focus-visible]:outline-offset-2">
       {/* Cook Well 4:5 Portrait Cover Frame */}
       <div className="relative aspect-[4/5] w-full overflow-hidden rounded-xl bg-muted border border-border/50">
         {hasImage ? (
@@ -143,7 +158,7 @@ const RecipeCard = memo(function RecipeCard({
               fetchPriority={imgFetchPriorityAttr}
               decoding="async"
               onError={() => setImgFailed(true)}
-              className="w-full h-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.03]"
+              className="w-full h-full object-cover transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:scale-[1.035]"
             />
             <div className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-black/35 via-black/10 to-transparent opacity-80" />
           </>
@@ -151,21 +166,22 @@ const RecipeCard = memo(function RecipeCard({
           <RecipeIcon
             recipe={recipe}
             variant="cover"
-            className="w-full h-full transition-transform duration-300 ease-out group-hover:scale-[1.03]"
+            className="w-full h-full transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:scale-[1.035]"
           />
         )}
 
         {/* Top-Right Bookmark Action (sits above stretched link via z-10) */}
         {onBookmark && (
-          <button
+          <motion.button
             type="button"
+            whileTap={prefersReducedMotion ? undefined : { scale: 0.88 }}
             onClick={(e) => {
               e.stopPropagation();
               onBookmark(recipe, e.currentTarget);
             }}
             aria-haspopup="menu"
             aria-expanded={isBookmarkMenuOpen}
-            className={`absolute top-2 right-2 z-10 w-9 h-9 rounded-full flex items-center justify-center backdrop-blur-md transition-all cursor-pointer active:scale-90 focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2 ${
+            className={`absolute top-2 right-2 z-10 w-9 h-9 rounded-full flex items-center justify-center backdrop-blur-md transition-colors duration-200 cursor-pointer focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2 ${
               isBookmarked || isBookmarkMenuOpen
                 ? "bg-foreground text-background shadow-sm opacity-100"
                 : hasImage
@@ -175,10 +191,21 @@ const RecipeCard = memo(function RecipeCard({
             title={isBookmarked ? "Saved in collection" : "Save to collection"}
             aria-label={isBookmarked ? "Manage collections for this recipe" : "Save to collection"}
           >
-            <Bookmark
-              className={`w-3.5 h-3.5 ${isBookmarked ? "fill-primary text-primary" : ""}`}
-            />
-          </button>
+            <motion.span
+              initial={false}
+              animate={
+                prefersReducedMotion
+                  ? { scale: 1 }
+                  : { scale: isBookmarked ? [1, 1.3, 0.94, 1] : 1 }
+              }
+              transition={prefersReducedMotion ? REDUCED_MOTION_TRANSITION : APPLE_POP_SPRING}
+              className="inline-flex items-center justify-center"
+            >
+              <Bookmark
+                className={`w-3.5 h-3.5 ${isBookmarked ? "fill-primary text-primary" : ""}`}
+              />
+            </motion.span>
+          </motion.button>
         )}
 
         {/* Minimal Frosted Time Pill */}
