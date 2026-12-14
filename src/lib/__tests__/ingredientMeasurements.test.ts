@@ -301,5 +301,37 @@ describe("ingredientMeasurements", () => {
         }
       }
     });
+
+    it("marks dual-unit author grams as gramSource:'source' and never overwrites them on save or forceRecompute", () => {
+      const rawImported: Ingredient[] = [
+        { name: "unsalted butter* (168g)", amount: 0.75, unit: "cup" },
+        { name: "packed light brown sugar (212g)", amount: 1, unit: "cup" },
+        { name: "all-purpose flour (220g)", amount: 1.75, unit: "cup" },
+        { name: "semisweet chocolate chips (210g)", amount: 1.25, unit: "cups" },
+        { name: "phyllo sheets (227g)", amount: 20, unit: "" },
+        { name: "unsalted butter (113.5g)", amount: 0.5, unit: "cup" },
+      ];
+
+      // Step 1: initial URL parse enrichment strips parens and tags gramSource: "source"
+      const firstPass = enrichIngredientsMeasurements(rawImported).ingredients;
+      expect(firstPass.map((i) => i.gramAmount)).toEqual([168, 212, 220, 210, 227, 113.5]);
+      expect(firstPass.every((i) => i.gramSource === "source")).toBe(true);
+      expect(firstPass[4].name).toBe("phyllo sheets");
+      expect(formatIngredientMeasurement(firstPass[5], "grams", 1)).toBe("113.5 g");
+      expect(formatIngredientMeasurement(firstPass[4], "volume", 1)).toBe("20");
+      expect(formatIngredientMeasurement(firstPass[4], "grams", 1)).toBe("227 g");
+
+      // Step 2: saving a newly imported recipe re-runs enrichment WITHOUT previousIngredients
+      const savePass = enrichIngredientsMeasurements(firstPass).ingredients;
+      expect(savePass.map((i) => i.gramAmount)).toEqual([168, 212, 220, 210, 227, 113.5]);
+      expect(savePass.every((i) => i.gramSource === "source")).toBe(true);
+
+      // Step 3: Admin "Regenerate Cups & Gram Units" runs WITH forceRecompute: true
+      const regenPass = enrichIngredientsMeasurements(savePass, {
+        forceRecompute: true,
+      }).ingredients;
+      expect(regenPass.map((i) => i.gramAmount)).toEqual([168, 212, 220, 210, 227, 113.5]);
+      expect(regenPass.every((i) => i.gramSource === "source")).toBe(true);
+    });
   });
 });

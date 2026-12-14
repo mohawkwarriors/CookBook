@@ -5,12 +5,16 @@ export interface Ingredient {
   amount: number;
   unit: string;
   group?: string;
-  /** Pre-computed weight equivalent in grams for base recipe servings */
+  /** Pre-computed or author-provided weight equivalent in grams for base recipe servings */
   gramAmount?: number;
-  /** Pre-computed volume/US customary equivalent amount for base recipe servings */
+  /** "source" when gramAmount came verbatim from the original recipe source */
+  gramSource?: "source";
+  /** Pre-computed or author-provided volume/US customary equivalent amount for base recipe servings */
   volumeAmount?: number;
-  /** Pre-computed volume/US customary equivalent unit (e.g. "cup", "cups", "tbsp", "tsp", "oz", "lb") */
+  /** Pre-computed or author-provided volume/US customary equivalent unit (e.g. "cup", "cups", "tbsp", "tsp", "oz", "lb") */
   volumeUnit?: string;
+  /** "source" when volumeAmount/volumeUnit came verbatim from the original recipe source */
+  volumeSource?: "source";
 }
 
 export interface Recipe {

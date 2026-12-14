@@ -19,8 +19,10 @@ export interface DualMeasurementExtraction {
 export interface ComputedIngredientMeasurement {
   cleanedName: string;
   gramAmount?: number;
+  gramSource?: "source";
   volumeAmount?: number;
   volumeUnit?: string;
+  volumeSource?: "source";
   confidence: ConversionConfidence;
 }
 
@@ -449,7 +451,7 @@ function parseParenSegment(
     if (num !== null && num > 0) {
       const unitKey = normalizeUnitKey(gMatch[2]);
       const mult = unitKey.startsWith("kg") || unitKey.startsWith("kilo") ? 1000 : unitKey === "mg" ? 0.001 : 1;
-      return { kind: "grams", grams: roundGramAmount(num * mult) };
+      return { kind: "grams", grams: parseFloat((num * mult).toFixed(2)) };
     }
   }
 
@@ -476,6 +478,7 @@ function parseParenSegment(
  *  - "Unsalted Butter* (168g)" with primary unit "cup" -> cleanedName: "Unsalted Butter*", gramAmount: 168
  *  - "Semisweet Chocolate Chips (or Roughly Chopped Chocolate) (210g)" -> preserves first paren, extracts 210g
  *  - "All-purpose Flour (1 3/4 cups)" with primary unit "g" -> cleanedName: "All-purpose Flour", volumeAmount: 1.75, volumeUnit: "cups"
+ *  - "phyllo sheets (227g)" with count primary unit -> cleanedName: "phyllo sheets", gramAmount: 227
  * Never strips container sizes (e.g. "Chickpeas (15 oz)" when unit is "can") or fat ratios like "(80/20)".
  */
 const LEADING_SLASH_DUAL_RE = new RegExp(
@@ -503,10 +506,7 @@ export function extractDualMeasurementFromName(
     isImperialWeightUnit(primaryUnit) ||
     isMetricVolumeUnit(primaryUnit) ||
     isButterStick(primaryUnit, name);
-
-  if (!primaryIsMetricWeight && !primaryIsVolumeOrUs) {
-    return { cleanedName: name };
-  }
+  const primaryCanAcceptGrams = !primaryIsMetricWeight;
 
   let gramAmount: number | undefined;
   let volumeAmount: number | undefined;
@@ -518,7 +518,7 @@ export function extractDualMeasurementFromName(
   if (slashMatch && slashMatch[3].trim()) {
     const parsedSlash = parseParenSegment(`${slashMatch[1]} ${slashMatch[2]}`);
     const slashUnitKey = normalizeUnitKey(slashMatch[2]);
-    if (primaryIsVolumeOrUs && parsedSlash?.kind === "grams") {
+    if (primaryCanAcceptGrams && parsedSlash?.kind === "grams") {
       gramAmount = parsedSlash.grams;
       workingName = slashMatch[3].trim();
     } else if (primaryIsVolumeOrUs && slashUnitKey in METRIC_VOLUME_TO_ML) {
@@ -577,7 +577,7 @@ export function extractDualMeasurementFromName(
       }
 
       // Strip & extract when it supplies a dual measurement relevant to the toggle
-      if (primaryIsVolumeOrUs && foundGrams !== undefined) {
+      if (primaryCanAcceptGrams && foundGrams !== undefined) {
         if (gramAmount === undefined) gramAmount = foundGrams;
         return "";
       }
@@ -768,6 +768,29 @@ export function computeIngredientMeasurements(ing: Ingredient): ComputedIngredie
   const cleanName = dual.cleanedName;
   const unitKey = normalizeUnitKey(unit);
 
+  const existingSourceGrams =
+    ing.gramSource === "source" &&
+    typeof ing.gramAmount === "number" &&
+    Number.isFinite(ing.gramAmount) &&
+    ing.gramAmount > 0
+      ? parseFloat(ing.gramAmount.toFixed(2))
+      : undefined;
+  const sourceGrams = dual.gramAmount ?? existingSourceGrams;
+
+  const existingSourceVol =
+    ing.volumeSource === "source" &&
+    typeof ing.volumeAmount === "number" &&
+    Number.isFinite(ing.volumeAmount) &&
+    ing.volumeAmount > 0 &&
+    typeof ing.volumeUnit === "string" &&
+    ing.volumeUnit.trim()
+      ? { amount: roundVolumeNumber(ing.volumeAmount), unit: canonicalizeVolumeUnit(ing.volumeUnit, ing.volumeAmount) }
+      : undefined;
+  const sourceVol =
+    dual.volumeAmount !== undefined && dual.volumeUnit
+      ? { amount: dual.volumeAmount, unit: dual.volumeUnit }
+      : existingSourceVol;
+
   // 1. Native metric weight (g, kg, mg)
   if (METRIC_WEIGHT_UNITS.has(unitKey)) {
     const mult =
@@ -776,14 +799,16 @@ export function computeIngredientMeasurements(ing: Ingredient): ComputedIngredie
         : unitKey === "mg" || unitKey.startsWith("milli")
         ? 0.001
         : 1;
-    const grams = roundGramAmount(amount * mult);
+    const grams = parseFloat((amount * mult).toFixed(2));
 
-    if (dual.volumeAmount !== undefined && dual.volumeUnit) {
+    if (sourceVol) {
       return {
         cleanedName: cleanName,
         gramAmount: grams,
-        volumeAmount: dual.volumeAmount,
-        volumeUnit: dual.volumeUnit,
+        gramSource: "source",
+        volumeAmount: sourceVol.amount,
+        volumeUnit: sourceVol.unit,
+        volumeSource: "source",
         confidence: "exact",
       };
     }
@@ -793,6 +818,7 @@ export function computeIngredientMeasurements(ing: Ingredient): ComputedIngredie
       return {
         cleanedName: cleanName,
         gramAmount: grams,
+        gramSource: "source",
         volumeAmount: usWeight.amount,
         volumeUnit: usWeight.unit,
         confidence: "exact",
@@ -805,14 +831,23 @@ export function computeIngredientMeasurements(ing: Ingredient): ComputedIngredie
     return {
       cleanedName: cleanName,
       gramAmount: grams,
+      gramSource: "source",
       volumeAmount: vol.amount,
       volumeUnit: vol.unit,
       confidence,
     };
   }
 
-  // 2. Imperial weight (lb, oz) -> exact gram conversion
+  // 2. Imperial weight (lb, oz) -> author source grams first, otherwise exact gram conversion
   if (IMPERIAL_WEIGHT_UNITS.has(unitKey)) {
+    if (sourceGrams !== undefined) {
+      return {
+        cleanedName: cleanName,
+        gramAmount: sourceGrams,
+        gramSource: "source",
+        confidence: "exact",
+      };
+    }
     const grams = roundGramAmount(
       unitKey.startsWith("lb") || unitKey.startsWith("pound")
         ? amount * GRAMS_PER_LB
@@ -820,26 +855,35 @@ export function computeIngredientMeasurements(ing: Ingredient): ComputedIngredie
     );
     return {
       cleanedName: cleanName,
-      gramAmount: dual.gramAmount ?? grams,
+      gramAmount: grams,
       confidence: "exact",
     };
   }
 
-  // 3. Butter stick -> exact gram conversion (1 stick = 113.4 g)
+  // 3. Butter stick -> author source grams first, otherwise exact gram conversion (1 stick = 113.4 g)
   if (isButterStick(unitKey, cleanName)) {
+    if (sourceGrams !== undefined) {
+      return {
+        cleanedName: cleanName,
+        gramAmount: sourceGrams,
+        gramSource: "source",
+        confidence: "exact",
+      };
+    }
     return {
       cleanedName: cleanName,
-      gramAmount: dual.gramAmount ?? roundGramAmount(amount * GRAMS_PER_BUTTER_STICK),
+      gramAmount: roundGramAmount(amount * GRAMS_PER_BUTTER_STICK),
       confidence: "exact",
     };
   }
 
   // 4. US Volume units (cup, tbsp, tsp, fl oz, pt, qt, gal)
   if (unitKey in US_VOLUME_TO_ML) {
-    if (dual.gramAmount !== undefined) {
+    if (sourceGrams !== undefined) {
       return {
         cleanedName: cleanName,
-        gramAmount: dual.gramAmount,
+        gramAmount: sourceGrams,
+        gramSource: "source",
         confidence: "exact",
       };
     }
@@ -857,21 +901,30 @@ export function computeIngredientMeasurements(ing: Ingredient): ComputedIngredie
   if (unitKey in METRIC_VOLUME_TO_ML) {
     const ml = amount * METRIC_VOLUME_TO_ML[unitKey];
     const { gramsPerCup, confidence } = lookupGramsPerCup(cleanName);
-    const grams = dual.gramAmount ?? roundGramAmount((ml / US_CUP_ML) * gramsPerCup);
-    const vol =
-      dual.volumeAmount !== undefined && dual.volumeUnit
-        ? { amount: dual.volumeAmount, unit: dual.volumeUnit }
-        : mlToCulinaryVolume(ml);
+    const grams = sourceGrams ?? roundGramAmount((ml / US_CUP_ML) * gramsPerCup);
+    const vol = sourceVol ?? mlToCulinaryVolume(ml);
     return {
       cleanedName: cleanName,
       gramAmount: grams,
+      ...(sourceGrams !== undefined ? { gramSource: "source" as const } : {}),
       volumeAmount: vol.amount,
       volumeUnit: vol.unit,
-      confidence: dual.gramAmount !== undefined ? "exact" : confidence,
+      ...(sourceVol ? { volumeSource: "source" as const } : {}),
+      confidence: sourceGrams !== undefined ? "exact" : confidence,
     };
   }
 
   // 6. Countable whole produce, eggs, cans, cloves, qualitative units ("3 medium", "to taste", etc.)
+  // Still honor explicit author-provided gram weights (e.g. "20 phyllo sheets (227g)").
+  if (sourceGrams !== undefined) {
+    return {
+      cleanedName: cleanName,
+      gramAmount: sourceGrams,
+      gramSource: "source",
+      confidence: "exact",
+    };
+  }
+
   return {
     cleanedName: cleanName,
     confidence: "unconvertible",
@@ -895,7 +948,12 @@ export function sanitizeIngredientForStorage(ing: Ingredient): Ingredient {
     out.group = ing.group.trim();
   }
   if (typeof ing.gramAmount === "number" && Number.isFinite(ing.gramAmount) && ing.gramAmount > 0) {
-    out.gramAmount = roundGramAmount(ing.gramAmount);
+    if (ing.gramSource === "source") {
+      out.gramAmount = parseFloat(ing.gramAmount.toFixed(2));
+      out.gramSource = "source";
+    } else {
+      out.gramAmount = roundGramAmount(ing.gramAmount);
+    }
   }
   if (
     typeof ing.volumeAmount === "number" &&
@@ -906,6 +964,9 @@ export function sanitizeIngredientForStorage(ing: Ingredient): Ingredient {
   ) {
     out.volumeAmount = roundVolumeNumber(ing.volumeAmount);
     out.volumeUnit = canonicalizeVolumeUnit(ing.volumeUnit, out.volumeAmount);
+    if (ing.volumeSource === "source") {
+      out.volumeSource = "source";
+    }
   }
 
   return out;
@@ -922,6 +983,8 @@ function isSameBaseIngredient(a: Ingredient, b: Ingredient): boolean {
 /**
  * Enriches an array of ingredients with `gramAmount`, `volumeAmount`/`volumeUnit`,
  * cleaned dual-unit names, and detects `defaultUnitSystem`.
+ * Author-provided source measurements (`gramSource === "source"` / `volumeSource === "source"`)
+ * are always preserved verbatim, even when `forceRecompute` is true.
  * When `previousIngredients` is provided (e.g. on edit), unchanged rows preserve prior
  * refined conversions while modified/added rows are freshly computed.
  */
@@ -935,24 +998,54 @@ export function enrichIngredientsMeasurements(
   const fallbackIndices: number[] = [];
 
   const enriched = ingredients.map((rawIng, idx) => {
-    const prev = !forceRecompute && prevList ? prevList[idx] : undefined;
+    const prev = prevList ? prevList[idx] : undefined;
+    const sameAsPrev = Boolean(prev) && isSameBaseIngredient(rawIng, prev!);
+    const dualInRaw = extractDualMeasurementFromName(rawIng.name, rawIng.unit);
+
     const canReusePrevious =
-      Boolean(prev) &&
-      isSameBaseIngredient(rawIng, prev!) &&
-      !extractDualMeasurementFromName(rawIng.name, rawIng.unit).gramAmount &&
-      !extractDualMeasurementFromName(rawIng.name, rawIng.unit).volumeAmount &&
+      !forceRecompute &&
+      sameAsPrev &&
+      !dualInRaw.gramAmount &&
+      !dualInRaw.volumeAmount &&
       (typeof prev!.gramAmount === "number" || typeof prev!.volumeAmount === "number");
 
     if (canReusePrevious && prev) {
       return sanitizeIngredientForStorage({
         ...rawIng,
         gramAmount: prev.gramAmount,
+        ...(prev.gramSource === "source" ? { gramSource: "source" as const } : {}),
         volumeAmount: prev.volumeAmount,
         volumeUnit: prev.volumeUnit,
+        ...(prev.volumeSource === "source" ? { volumeSource: "source" as const } : {}),
       });
     }
 
-    const computed = computeIngredientMeasurements(rawIng);
+    // Carry forward source-verified provenance from prev when the base ingredient did not change
+    const ingWithProvenance: Ingredient =
+      sameAsPrev && prev
+        ? {
+            ...rawIng,
+            ...(rawIng.gramSource !== "source" &&
+            prev.gramSource === "source" &&
+            typeof prev.gramAmount === "number" &&
+            !dualInRaw.gramAmount
+              ? { gramAmount: prev.gramAmount, gramSource: "source" as const }
+              : {}),
+            ...(rawIng.volumeSource !== "source" &&
+            prev.volumeSource === "source" &&
+            typeof prev.volumeAmount === "number" &&
+            prev.volumeUnit &&
+            !dualInRaw.volumeAmount
+              ? {
+                  volumeAmount: prev.volumeAmount,
+                  volumeUnit: prev.volumeUnit,
+                  volumeSource: "source" as const,
+                }
+              : {}),
+          }
+        : rawIng;
+
+    const computed = computeIngredientMeasurements(ingWithProvenance);
     if (computed.confidence === "fallback") {
       fallbackIndices.push(idx);
     }
@@ -962,9 +1055,18 @@ export function enrichIngredientsMeasurements(
       amount: rawIng.amount,
       unit: rawIng.unit,
       ...(rawIng.group ? { group: rawIng.group } : {}),
-      ...(computed.gramAmount !== undefined ? { gramAmount: computed.gramAmount } : {}),
+      ...(computed.gramAmount !== undefined
+        ? {
+            gramAmount: computed.gramAmount,
+            ...(computed.gramSource === "source" ? { gramSource: "source" as const } : {}),
+          }
+        : {}),
       ...(computed.volumeAmount !== undefined && computed.volumeUnit
-        ? { volumeAmount: computed.volumeAmount, volumeUnit: computed.volumeUnit }
+        ? {
+            volumeAmount: computed.volumeAmount,
+            volumeUnit: computed.volumeUnit,
+            ...(computed.volumeSource === "source" ? { volumeSource: "source" as const } : {}),
+          }
         : {}),
     };
 
@@ -1142,13 +1244,24 @@ export function formatIngredientMeasurement(
   }
 
   if (unitSystem === "grams") {
+    const computed =
+      typeof ing.gramAmount === "number" && Number.isFinite(ing.gramAmount) && ing.gramAmount > 0
+        ? null
+        : computeIngredientMeasurements(ing);
     const baseGrams =
       typeof ing.gramAmount === "number" && Number.isFinite(ing.gramAmount) && ing.gramAmount > 0
         ? ing.gramAmount
-        : computeIngredientMeasurements(ing).gramAmount;
+        : computed?.gramAmount;
+    const isSourceGrams =
+      ing.gramSource === "source" ||
+      computed?.gramSource === "source" ||
+      METRIC_WEIGHT_UNITS.has(normalizeUnitKey(unit));
 
     if (baseGrams !== undefined && baseGrams > 0) {
-      const scaledGrams = roundGramAmount(baseGrams * safeScale);
+      const scaledGrams =
+        Math.abs(safeScale - 1) < 1e-6 && isSourceGrams
+          ? parseFloat(baseGrams.toFixed(2))
+          : roundGramAmount(baseGrams * safeScale);
       return `${scaledGrams} g`;
     }
 
@@ -1165,12 +1278,19 @@ export function formatIngredientMeasurement(
   if (needsVolumeConversion) {
     let volAmt = ing.volumeAmount;
     let volUnit = ing.volumeUnit;
+    let isSourceVol = ing.volumeSource === "source";
     if (!(typeof volAmt === "number" && Number.isFinite(volAmt) && volAmt > 0 && volUnit)) {
       const computed = computeIngredientMeasurements(ing);
       volAmt = computed.volumeAmount;
       volUnit = computed.volumeUnit;
+      isSourceVol = computed.volumeSource === "source";
     }
     if (volAmt && volUnit) {
+      if (Math.abs(safeScale - 1) < 1e-6 && isSourceVol) {
+        return [formatFractionAmount(volAmt), pluralizeDisplayUnit(volUnit, volAmt)]
+          .filter(Boolean)
+          .join(" ");
+      }
       return formatScaledConvertedVolume(volAmt, volUnit, safeScale);
     }
   }

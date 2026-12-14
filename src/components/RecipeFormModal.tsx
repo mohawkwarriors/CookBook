@@ -434,13 +434,20 @@ export default function RecipeFormModal({
       unit: i.unit || "",
       ...(i.group ? { group: i.group } : {}),
       ...(typeof i.gramAmount === "number" && Number.isFinite(i.gramAmount) && i.gramAmount > 0
-        ? { gramAmount: i.gramAmount }
+        ? {
+            gramAmount: i.gramAmount,
+            ...(i.gramSource === "source" ? { gramSource: "source" as const } : {}),
+          }
         : {}),
       ...(typeof i.volumeAmount === "number" &&
       Number.isFinite(i.volumeAmount) &&
       i.volumeAmount > 0 &&
       i.volumeUnit
-        ? { volumeAmount: i.volumeAmount, volumeUnit: i.volumeUnit }
+        ? {
+            volumeAmount: i.volumeAmount,
+            volumeUnit: i.volumeUnit,
+            ...(i.volumeSource === "source" ? { volumeSource: "source" as const } : {}),
+          }
         : {}),
     }));
 
@@ -554,14 +561,21 @@ export default function RecipeFormModal({
               ...(typeof ing?.gramAmount === "number" &&
               Number.isFinite(ing.gramAmount) &&
               ing.gramAmount > 0
-                ? { gramAmount: ing.gramAmount }
+                ? {
+                    gramAmount: ing.gramAmount,
+                    ...(ing.gramSource === "source" ? { gramSource: "source" as const } : {}),
+                  }
                 : {}),
               ...(typeof ing?.volumeAmount === "number" &&
               Number.isFinite(ing.volumeAmount) &&
               ing.volumeAmount > 0 &&
               typeof ing?.volumeUnit === "string" &&
               ing.volumeUnit.trim()
-                ? { volumeAmount: ing.volumeAmount, volumeUnit: ing.volumeUnit.trim() }
+                ? {
+                    volumeAmount: ing.volumeAmount,
+                    volumeUnit: ing.volumeUnit.trim(),
+                    ...(ing.volumeSource === "source" ? { volumeSource: "source" as const } : {}),
+                  }
                 : {}),
             }))
           : [{ name: "", amount: 1, unit: "" }];
@@ -639,12 +653,21 @@ export default function RecipeFormModal({
   ) => {
     setIngredients((prev) => {
       const next = [...prev];
+      const base = { ...next[index] };
+      // If the user edits an ingredient's name, amount, or unit, drop cached conversions so they recompute cleanly
+      if (field === "name" || field === "amountText" || field === "amount" || field === "unit") {
+        delete base.gramAmount;
+        delete base.gramSource;
+        delete base.volumeAmount;
+        delete base.volumeUnit;
+        delete base.volumeSource;
+      }
       if (field === "amountText") {
         const raw = String(value);
         const parsed = parseIngredientAmount(raw, 0);
-        next[index] = { ...next[index], amountText: raw, amount: parsed };
+        next[index] = { ...base, amountText: raw, amount: parsed };
       } else {
-        next[index] = { ...next[index], [field]: value };
+        next[index] = { ...base, [field]: value };
       }
       return next;
     });
@@ -671,6 +694,22 @@ export default function RecipeFormModal({
         amount: parseIngredientAmount(i.amountText, i.amount),
         unit: i.unit ? i.unit.trim() : "",
         ...(i.group ? { group: i.group } : {}),
+        ...(typeof i.gramAmount === "number" && Number.isFinite(i.gramAmount) && i.gramAmount > 0
+          ? {
+              gramAmount: i.gramAmount,
+              ...(i.gramSource === "source" ? { gramSource: "source" as const } : {}),
+            }
+          : {}),
+        ...(typeof i.volumeAmount === "number" &&
+        Number.isFinite(i.volumeAmount) &&
+        i.volumeAmount > 0 &&
+        i.volumeUnit
+          ? {
+              volumeAmount: i.volumeAmount,
+              volumeUnit: i.volumeUnit,
+              ...(i.volumeSource === "source" ? { volumeSource: "source" as const } : {}),
+            }
+          : {}),
       }));
 
     const filteredInstructions = instructions
