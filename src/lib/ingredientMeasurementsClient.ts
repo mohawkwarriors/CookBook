@@ -93,12 +93,14 @@ export async function enrichRecipeMeasurementsWithAI<
 
       const updated: Ingredient = {
         ...existing,
-        ...(typeof item.gramAmount === "number" &&
+        ...(existing.gramSource !== "source" &&
+        typeof item.gramAmount === "number" &&
         Number.isFinite(item.gramAmount) &&
         item.gramAmount > 0
           ? { gramAmount: item.gramAmount }
           : {}),
-        ...(typeof item.volumeAmount === "number" &&
+        ...(existing.volumeSource !== "source" &&
+        typeof item.volumeAmount === "number" &&
         Number.isFinite(item.volumeAmount) &&
         item.volumeAmount > 0 &&
         typeof item.volumeUnit === "string" &&

@@ -214,4 +214,60 @@ describe("recipeUrlParser", () => {
     );
     expect(invalidRes).toBeNull();
   });
+
+  it("preserves exact verbatim source grams from JSON-LD dual units, 'and' fractions, mixed notes, and WPRM converted payloads", async () => {
+    const html = `<!doctype html><html><head>
+      <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "Recipe",
+        "name": "Broma & Sally Integrity Cookies",
+        "recipeYield": "15 cookies",
+        "totalTime": "PT45M",
+        "recipeIngredient": [
+          "3/4 cup (168g) unsalted butter*",
+          "1 cup (212g) packed light brown sugar",
+          "1 and 1/3 cups (166g) all-purpose flour",
+          "1/2 cup (8 Tbsp; 113g) unsalted butter, softened",
+          "1 1/4 cups (210g) semisweet chocolate chips (or roughly chopped chocolate)",
+          "1 cup (113g, softened) cream cheese",
+          "20 phyllo sheets (227g)",
+          "1 cup oat flour"
+        ],
+        "recipeInstructions": [
+          "Mix butter and sugars.",
+          "Fold in flour and chocolate chips, then bake."
+        ]
+      }
+      </script>
+      <script>
+        window.wprm_recipes = {"recipe-1":{"name":"Broma & Sally Integrity Cookies","ingredients":[{"name":"oat flour","amount":"1","unit":"cup","converted":{"2":{"amount":"92","unit":"g"}}}]}};
+      </script>
+    </head><body></body></html>`;
+
+    const extracted = extractRecipeFromHtml(html, "https://example.com/cookies/");
+    expect(extracted?.recipe).toBeDefined();
+    const ings = extracted!.recipe!.ingredients;
+
+    expect(ings[0]).toMatchObject({ name: "unsalted butter*", amount: 0.75, unit: "cup", gramAmount: 168, gramSource: "source" });
+    expect(ings[1]).toMatchObject({ name: "packed light brown sugar", amount: 1, unit: "cup", gramAmount: 212, gramSource: "source" });
+    expect(ings[2]).toMatchObject({ name: "all-purpose flour", amount: 1.333, unit: "cups", gramAmount: 166, gramSource: "source" });
+    expect(ings[3]).toMatchObject({ name: "unsalted butter, softened", amount: 0.5, unit: "cup", gramAmount: 113, gramSource: "source" });
+    expect(ings[4]).toMatchObject({
+      name: "semisweet chocolate chips (or roughly chopped chocolate)",
+      amount: 1.25,
+      unit: "cups",
+      gramAmount: 210,
+      gramSource: "source",
+    });
+    expect(ings[5]).toMatchObject({
+      name: "cream cheese (softened)",
+      amount: 1,
+      unit: "cup",
+      gramAmount: 113,
+      gramSource: "source",
+    });
+    expect(ings[6]).toMatchObject({ name: "phyllo sheets", amount: 20, unit: "", gramAmount: 227, gramSource: "source" });
+    expect(ings[7]).toMatchObject({ name: "oat flour", amount: 1, unit: "cup", gramAmount: 92, gramSource: "source" });
+  });
 });

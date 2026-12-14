@@ -2058,6 +2058,7 @@ ${description ? `Summary: ${description}` : ""}
 ${keyTechnique ? `Key technique: ${keyTechnique}` : ""}${sourceSection}
 RULES:
 - NEVER truncate or omit ingredients or steps. Include EVERY SINGLE ingredient with exact measurements ({ name, amount (number >= 0), unit }) — including pantry staples such as eggs, egg yolks, granulated sugar, brown sugar, baking soda, baking powder, salt, vanilla, butter, oils, water, spices, and garnishes.
+- SOURCE MEASUREMENT INTEGRITY: If <SOURCE_TEXT> lists dual measurements (e.g. "3/4 cup (168g) unsalted butter" or "220g (1 3/4 cups) flour"), keep the primary measurement in amount/unit and preserve the exact source alternate measurement in parentheses in name (e.g. "unsalted butter (168g)"). NEVER invent, round, or recalculate source numbers.
 - Write ALL complete, actionable \`instructions\` steps in order (do NOT artificially cap step count).
 - CONSISTENCY RULE: EVERY ingredient referenced anywhere in \`instructions\` MUST appear in \`ingredients\`.
 - 100% HALAL MANDATORY: NO PORK or pork derivatives (bacon, ham, lard, pancetta, gelatin) and NO ALCOHOL except wine vinegars/mirin; adapt seamlessly using Halal substitutes.

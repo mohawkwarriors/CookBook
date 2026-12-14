@@ -628,12 +628,12 @@ function parseNumericToken(raw: string): number | null {
   const s = raw.trim();
   if (!s) return null;
 
-  // Replace unicode fractions with spaced decimal additions
+  // Replace unicode fractions with spaced decimal additions (supports "1½", "1 ½", "1 and ½")
   let normalized = s;
   for (const [glyph, val] of Object.entries(UNICODE_FRACTIONS)) {
     if (normalized.includes(glyph)) {
       const idx = normalized.indexOf(glyph);
-      const before = normalized.slice(0, idx).trim();
+      const before = normalized.slice(0, idx).replace(/\band\s*$/i, "").trim();
       const after = normalized.slice(idx + glyph.length).trim();
       if (!after) {
         const whole = before ? parseFloat(before) : 0;
@@ -644,8 +644,8 @@ function parseNumericToken(raw: string): number | null {
     }
   }
 
-  // Mixed number: "1 1/2" or "1-1/2"
-  const mixed = normalized.match(/^(\d+)\s*[-\s]\s*(\d+)\s*\/\s*(\d+)$/);
+  // Mixed number: "1 1/2", "1-1/2", or "1 and 1/3"
+  const mixed = normalized.match(/^(\d+)\s*(?:[-\s]|\s+and\s+)\s*(\d+)\s*\/\s*(\d+)$/i);
   if (mixed) {
     const denom = parseInt(mixed[3], 10);
     if (denom > 0) {
@@ -672,13 +672,13 @@ function parseNumericToken(raw: string): number | null {
 }
 
 const QTY_TOKEN_PATTERN =
-  "(?:\\d+\\s+\\d+\\s*/\\s*\\d+|\\d+\\s*/\\s*\\d+|\\d+(?:\\.\\d+)?\\s*[¼½¾⅐⅑⅒⅓⅔⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞]|[¼½¾⅐⅑⅒⅓⅔⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞]|\\d+(?:\\.\\d+)?)";
+  "(?:\\d+\\s+(?:and\\s+)?\\d+\\s*/\\s*\\d+|\\d+\\s*/\\s*\\d+|\\d+(?:\\.\\d+)?\\s*(?:and\\s+)?[¼½¾⅐⅑⅒⅓⅔⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞]|[¼½¾⅐⅑⅒⅓⅔⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞]|\\d+(?:\\.\\d+)?)";
 
 const RANGE_PREFIX_RE = new RegExp(
   `^(${QTY_TOKEN_PATTERN})\\s*(?:[-–—]|to)\\s*(${QTY_TOKEN_PATTERN})(?:\\s+|$)(.*)$`,
   "i"
 );
-const SINGLE_PREFIX_RE = new RegExp(`^(${QTY_TOKEN_PATTERN})(?:\\s+|$)(.*)$`);
+const SINGLE_PREFIX_RE = new RegExp(`^(${QTY_TOKEN_PATTERN})(?:\\s+|$)(.*)$`, "i");
 const ATTACHED_UNIT_RE = /^(\d+(?:\.\d+)?)([a-zA-Z]{1,10})\b\s*(.*)$/;
 const DIMENSION_PREFIX_RE = /^\d+(?:\.\d+)?\s*[x×]\s*\d+/i;
 
@@ -712,8 +712,8 @@ function splitUnitAndName(rest: string): { unit: string; name: string } {
     const lowerUnit = rawUnit.toLowerCase();
     if (KNOWN_UNITS.has(lowerUnit)) {
       let remainder = firstWordMatch[2].trim();
-      // Preserve parenthetical metric weight e.g. "2 cups (240g) Flour" -> unit "cups", name "Flour (240g)"
-      const parenAfterUnit = remainder.match(/^(\([^)]{1,24}\))\s+(.+)$/);
+      // Preserve parenthetical metric weight e.g. "2 cups (240g) Flour" or "1/2 cup (8 Tbsp; 113g) Butter"
+      const parenAfterUnit = remainder.match(/^(\([^)]{1,48}\))\s+(.+)$/);
       if (parenAfterUnit) {
         remainder = `${parenAfterUnit[2].trim()} ${parenAfterUnit[1]}`;
       }
@@ -1379,6 +1379,24 @@ function finalizeRecipe(
       name: cleanIngredientName(ing.name || ""),
       amount: roundAmount(ing.amount),
       unit: cleanText(ing.unit || "").slice(0, 32),
+      ...(typeof ing.group === "string" && ing.group.trim() ? { group: ing.group.trim() } : {}),
+      ...(typeof ing.gramAmount === "number" && Number.isFinite(ing.gramAmount) && ing.gramAmount > 0
+        ? {
+            gramAmount: ing.gramAmount,
+            ...(ing.gramSource === "source" ? { gramSource: "source" as const } : {}),
+          }
+        : {}),
+      ...(typeof ing.volumeAmount === "number" &&
+      Number.isFinite(ing.volumeAmount) &&
+      ing.volumeAmount > 0 &&
+      typeof ing.volumeUnit === "string" &&
+      ing.volumeUnit.trim()
+        ? {
+            volumeAmount: ing.volumeAmount,
+            volumeUnit: ing.volumeUnit.trim(),
+            ...(ing.volumeSource === "source" ? { volumeSource: "source" as const } : {}),
+          }
+        : {}),
     }))
     .filter((ing) => ing.name.length > 0);
 
@@ -1405,6 +1423,130 @@ function finalizeRecipe(
   }
 
   return enrichRecipeMeasurements(applyHalalGuardrail(recipe)).recipe;
+}
+
+/**
+ * Extracts author-configured dual unit conversions from WordPress Recipe Maker's
+ * `window.wprm_recipes` inline JSON when present (e.g. blogs with a US/Metric toggle
+ * whose JSON-LD omits the secondary unit system).
+ */
+function mergeWprmSourceConversions(html: string, ingredients: Ingredient[]): Ingredient[] {
+  const markerIdx = html.indexOf("window.wprm_recipes");
+  if (markerIdx < 0 || ingredients.length === 0) return ingredients;
+  const start = html.indexOf("{", markerIdx);
+  if (start < 0) return ingredients;
+
+  let depth = 0;
+  let inStr = false;
+  let esc = false;
+  let end = -1;
+  const limit = Math.min(html.length, start + 250_000);
+  for (let i = start; i < limit; i++) {
+    const c = html[i];
+    if (esc) {
+      esc = false;
+      continue;
+    }
+    if (c === "\\" && inStr) {
+      esc = true;
+      continue;
+    }
+    if (c === '"') {
+      inStr = !inStr;
+      continue;
+    }
+    if (!inStr) {
+      if (c === "{") depth++;
+      else if (c === "}") {
+        depth--;
+        if (depth === 0) {
+          end = i + 1;
+          break;
+        }
+      }
+    }
+  }
+  if (end < 0) return ingredients;
+
+  let parsed: Record<string, any> | null = null;
+  try {
+    parsed = JSON.parse(html.slice(start, end));
+  } catch {
+    return ingredients;
+  }
+  if (!parsed || typeof parsed !== "object") return ingredients;
+
+  const firstRecipe = Object.values(parsed).find(
+    (entry: any) => entry && typeof entry === "object" && Array.isArray(entry.ingredients)
+  ) as { ingredients?: Array<Record<string, any>> } | undefined;
+  const wprmIngredients = firstRecipe?.ingredients;
+  if (!Array.isArray(wprmIngredients) || wprmIngredients.length === 0) return ingredients;
+
+  const normalizeKey = (s: string) =>
+    cleanText(s)
+      .toLowerCase()
+      .replace(/\([^)]*\)/g, " ")
+      .replace(/[^a-z0-9]+/g, " ")
+      .trim();
+
+  const byKey = new Map<string, { gramAmount?: number; volumeAmount?: number; volumeUnit?: string }>();
+
+  for (const w of wprmIngredients) {
+    if (!w || typeof w !== "object" || typeof w.name !== "string") continue;
+    const converted = w.converted;
+    if (!converted || typeof converted !== "object") continue;
+
+    let gramAmount: number | undefined;
+    let volumeAmount: number | undefined;
+    let volumeUnit: string | undefined;
+
+    for (const sysVal of Object.values(converted)) {
+      if (!sysVal || typeof sysVal !== "object") continue;
+      const amt = parseNumericToken(String((sysVal as any).amount ?? ""));
+      const unitRaw = cleanText(String((sysVal as any).unit ?? "")).toLowerCase().replace(/\.$/, "");
+      if (!amt || amt <= 0 || !unitRaw) continue;
+      if (unitRaw === "g" || unitRaw === "gram" || unitRaw === "grams") {
+        gramAmount = parseFloat(amt.toFixed(2));
+      } else if (unitRaw === "kg" || unitRaw === "kilogram" || unitRaw === "kilograms") {
+        gramAmount = parseFloat((amt * 1000).toFixed(2));
+      } else if (
+        ["cup", "cups", "tbsp", "tablespoon", "tablespoons", "tsp", "teaspoon", "teaspoons", "oz", "lb", "lbs"].includes(
+          unitRaw
+        )
+      ) {
+        volumeAmount = amt;
+        volumeUnit = unitRaw;
+      }
+    }
+
+    if (gramAmount !== undefined || (volumeAmount !== undefined && volumeUnit)) {
+      const k = normalizeKey(w.name);
+      if (k && !byKey.has(k)) {
+        byKey.set(k, { gramAmount, volumeAmount, volumeUnit });
+      }
+    }
+  }
+
+  if (byKey.size === 0) return ingredients;
+
+  return ingredients.map((ing) => {
+    const k = normalizeKey(ing.name);
+    const match = byKey.get(k);
+    if (!match) return ing;
+    return {
+      ...ing,
+      ...(ing.gramAmount === undefined && match.gramAmount !== undefined
+        ? { gramAmount: match.gramAmount, gramSource: "source" as const }
+        : {}),
+      ...(ing.volumeAmount === undefined && match.volumeAmount !== undefined && match.volumeUnit
+        ? {
+            volumeAmount: match.volumeAmount,
+            volumeUnit: match.volumeUnit,
+            volumeSource: "source" as const,
+          }
+        : {}),
+    };
+  });
 }
 
 function extractFromJsonLd(html: string, pageUrl: string): ParsedRecipeData | null {
@@ -1454,9 +1596,10 @@ function extractFromJsonLd(html: string, pageUrl: string): ParsedRecipeData | nu
     ? best.ingredients.map((x) => String(x || ""))
     : [];
 
-  const ingredients = rawIngredients
+  const parsedIngredients = rawIngredients
     .map((line) => parseIngredientLine(line))
     .filter((ing) => ing.name.length > 0);
+  const ingredients = mergeWprmSourceConversions(html, parsedIngredients);
 
   const instructions = extractInstructions(best.recipeInstructions);
 
@@ -2289,6 +2432,7 @@ ${snippet}
 
 Rules:
 - EXTRACTIVE ONLY: Extract EVERY SINGLE ingredient (with exact measurements and units — NEVER summarize, skip pantry staples like eggs, egg yolks, white & brown sugars, baking soda/powder, salt, vanilla, butter, oils, spices) and EVERY SINGLE instruction step present on the page. Never drop or merge steps.
+- SOURCE MEASUREMENT INTEGRITY: If the page lists dual measurements for an ingredient (e.g. "3/4 cup (168g) unsalted butter" or "220g (1 3/4 cups) flour"), keep the primary measurement in amount/unit and preserve the exact alternate source measurement in parentheses in name (e.g. "unsalted butter (168g)"). NEVER recalculate, round, or invent source numbers.
 - Consistency check: EVERY ingredient mentioned anywhere in the steps MUST appear in \`ingredients\`.
 - Enforce a 100% Halal diet: substitute any pork/pork-derivatives with Halal beef/chicken/turkey, and substitute alcohol (except wine vinegars and mirin) with non-alcoholic broth or juice.
 - cuisine must be one of: ${VALID_CUISINES.join(", ")}.

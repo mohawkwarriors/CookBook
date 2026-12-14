@@ -333,5 +333,47 @@ describe("ingredientMeasurements", () => {
       expect(regenPass.map((i) => i.gramAmount)).toEqual([168, 212, 220, 210, 227, 113.5]);
       expect(regenPass.every((i) => i.gramSource === "source")).toBe(true);
     });
+
+    it("extracts source grams from mixed measurement+note parens while preserving descriptive notes", () => {
+      const mixed = extractDualMeasurementFromName("Unsalted Butter (113g, softened)", "cup");
+      expect(mixed).toEqual({
+        cleanedName: "Unsalted Butter (softened)",
+        gramAmount: 113,
+      });
+
+      const sticksOrGrams = extractDualMeasurementFromName("Unsalted Butter (1.5 sticks or 170g)", "cup");
+      expect(sticksOrGrams).toEqual({
+        cleanedName: "Unsalted Butter",
+        gramAmount: 170,
+      });
+    });
+
+    it("never lets AI conversion refinement overwrite source-verified gramAmount", async () => {
+      const { enrichRecipeMeasurementsWithAI } = await import("../ingredientMeasurementsClient");
+      const originalFetch = globalThis.fetch;
+      globalThis.fetch = (async () =>
+        new Response(
+          JSON.stringify({
+            conversions: [
+              // Even if AI returns a conflicting gramAmount on a gram-native fallback item,
+              // source gramAmount must remain untouched while volumeAmount can be refined.
+              { index: 0, gramAmount: 999, volumeAmount: 2, volumeUnit: "cups" },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )) as unknown as typeof fetch;
+
+      try {
+        const ingredients: Ingredient[] = [
+          { name: "Rare Artisan Heirloom Mystery Powder", amount: 185, unit: "g" },
+        ];
+        const result = await enrichRecipeMeasurementsWithAI({ ingredients });
+        expect(result.ingredients[0].gramAmount).toBe(185);
+        expect(result.ingredients[0].gramSource).toBe("source");
+        expect(result.ingredients[0].volumeAmount).toBe(2);
+      } finally {
+        globalThis.fetch = originalFetch;
+      }
+    });
   });
 });

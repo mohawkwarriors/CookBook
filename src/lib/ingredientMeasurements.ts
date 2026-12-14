@@ -539,16 +539,20 @@ export function extractDualMeasurementFromName(
   }
 
   const cleaned = workingName
-    .replace(/\s*\(([^()]{1,40})\)/g, (fullMatch, inner: string) => {
-      // Handle multi-part measurement parens like "(220g / 7.75 oz)" or "(168g; 1.5 sticks)"
-      // without splitting ASCII fractions like "1 3/4 cups"
-      const parts = inner.split(/\s*(?:;|\||\s\/\s)\s*/).map((p) => p.trim()).filter(Boolean);
+    .replace(/\s*\(([^()]{1,48})\)/g, (fullMatch, inner: string) => {
+      // Handle multi-part measurement parens like "(220g / 7.75 oz)", "(168g; 1.5 sticks)",
+      // "(1.5 sticks or 170g)", or mixed "(113g, softened)" without splitting ASCII fractions like "1 3/4 cups"
+      const parts = inner
+        .split(/\s*(?:;|\||\s\/\s|,\s*|\s+or\s+)\s*/i)
+        .map((p) => p.trim())
+        .filter(Boolean);
       if (parts.length === 0) return fullMatch;
 
       let foundGrams: number | undefined;
       let foundVol: { amount: number; unit: string } | undefined;
       let hasMetricMl = false;
-      let allPartsAreMeasurements = true;
+      const keptDescriptiveParts: string[] = [];
+      let extractedAnyRelevant = false;
 
       for (const part of parts) {
         const mlMatch = part.match(
@@ -559,40 +563,55 @@ export function extractDualMeasurementFromName(
         const parsed = parseParenSegment(part);
         if (!parsed) {
           // Allow secondary stick count alongside grams like "(168g; 1.5 sticks)"
-          if (!/^(?:about|~)?\s*\d+(?:\.\d+)?\s*sticks?$/i.test(part)) {
-            allPartsAreMeasurements = false;
-            break;
+          if (/^(?:about|~)?\s*\d+(?:\.\d+)?\s*sticks?$/i.test(part)) {
+            continue;
           }
+          // Preserve non-measurement descriptive notes (e.g. "softened", "room temperature", "or roughly chopped")
+          keptDescriptiveParts.push(part);
           continue;
         }
-        if (parsed.kind === "grams" && foundGrams === undefined) {
-          foundGrams = parsed.grams;
-        } else if (parsed.kind === "volume" && foundVol === undefined) {
-          foundVol = { amount: parsed.amount, unit: parsed.unit };
+
+        if (parsed.kind === "grams" && primaryCanAcceptGrams) {
+          if (foundGrams === undefined) foundGrams = parsed.grams;
+          extractedAnyRelevant = true;
+        } else if (parsed.kind === "volume" && primaryIsMetricWeight) {
+          if (foundVol === undefined) {
+            foundVol = { amount: parsed.amount, unit: parsed.unit };
+          }
+          extractedAnyRelevant = true;
+        } else if (mlMatch && isUsVolumeUnit(primaryUnit)) {
+          // Redundant "(360 ml)" next to US cups
+          extractedAnyRelevant = true;
+        } else if (parsed.kind === "volume" && primaryIsVolumeOrUs) {
+          // Secondary equivalent US volume alongside grams, e.g. "(8 Tbsp; 113g)" — drop only if grams were also present
+          continue;
+        } else {
+          keptDescriptiveParts.push(part);
         }
       }
 
-      if (!allPartsAreMeasurements) {
+      if (!extractedAnyRelevant) {
         return fullMatch;
       }
 
-      // Strip & extract when it supplies a dual measurement relevant to the toggle
-      if (primaryCanAcceptGrams && foundGrams !== undefined) {
-        if (gramAmount === undefined) gramAmount = foundGrams;
-        return "";
+      if (primaryCanAcceptGrams && foundGrams !== undefined && gramAmount === undefined) {
+        gramAmount = foundGrams;
       }
-      if (isUsVolumeUnit(primaryUnit) && hasMetricMl && parts.length === 1) {
-        return "";
-      }
-      if (primaryIsMetricWeight && foundVol !== undefined) {
-        if (volumeAmount === undefined) {
-          volumeAmount = foundVol.amount;
-          volumeUnit = foundVol.unit;
-        }
-        return "";
+      if (primaryIsMetricWeight && foundVol !== undefined && volumeAmount === undefined) {
+        volumeAmount = foundVol.amount;
+        volumeUnit = foundVol.unit;
       }
 
-      return fullMatch;
+      if (keptDescriptiveParts.length > 0) {
+        return ` (${keptDescriptiveParts.join(", ")})`;
+      }
+
+      // If only a single metric ml note was present without grams/volume, strip only when primary is US volume
+      if (foundGrams === undefined && foundVol === undefined && !(isUsVolumeUnit(primaryUnit) && hasMetricMl)) {
+        return fullMatch;
+      }
+
+      return "";
     })
     .replace(/\s+,/g, ",")
     .replace(/\s{2,}/g, " ")
