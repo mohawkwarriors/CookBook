@@ -101,3 +101,82 @@ export function formatTimerSeconds(totalSeconds: number): string {
   }
   return `${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
 }
+
+let sharedTimerAudioCtx: AudioContext | null = null;
+
+function getTimerAudioContext(): AudioContext | null {
+  if (typeof window === "undefined") return null;
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioCtx) return null;
+  if (!sharedTimerAudioCtx || sharedTimerAudioCtx.state === "closed") {
+    sharedTimerAudioCtx = new AudioCtx();
+  }
+  return sharedTimerAudioCtx;
+}
+
+/**
+ * Unlocks/resumes the shared AudioContext during a user gesture (e.g. tapping Start)
+ * so the completion chime plays reliably on mobile browsers minutes later.
+ */
+export function primeTimerChime(): void {
+  try {
+    const ctx = getTimerAudioContext();
+    if (ctx && ctx.state === "suspended") {
+      ctx.resume().catch(() => {});
+    }
+  } catch {
+    // Ignore audio context restrictions
+  }
+}
+
+/**
+ * Plays a soft, warm two-note bell chime (D5 -> A5) when a step timer finishes,
+ * paired with a gentle haptic pulse on supported mobile devices.
+ */
+export function playTimerChime(): void {
+  try {
+    if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+      navigator.vibrate([70, 50, 110]);
+    }
+  } catch {
+    // Ignore vibration permission errors
+  }
+
+  try {
+    const ctx = getTimerAudioContext();
+    if (!ctx) return;
+
+    const triggerNotes = () => {
+      const now = ctx.currentTime;
+      const notes = [
+        { freq: 587.33, start: 0, duration: 0.55, peak: 0.22 }, // D5
+        { freq: 880.0, start: 0.19, duration: 0.85, peak: 0.2 }, // A5
+        { freq: 1174.66, start: 0.19, duration: 0.65, peak: 0.06 }, // soft D6 harmonic shimmer
+      ];
+
+      for (const n of notes) {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(n.freq, now + n.start);
+        gain.gain.setValueAtTime(0.0001, now + n.start);
+        gain.gain.linearRampToValueAtTime(n.peak, now + n.start + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.0008, now + n.start + n.duration);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + n.start);
+        osc.stop(now + n.start + n.duration + 0.02);
+      }
+    };
+
+    if (ctx.state === "suspended") {
+      ctx.resume().then(triggerNotes).catch(() => {});
+    } else {
+      triggerNotes();
+    }
+  } catch {
+    // AudioContext permission guard
+  }
+}

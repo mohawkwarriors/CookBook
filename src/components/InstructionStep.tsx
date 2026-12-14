@@ -2,7 +2,7 @@ import React, { useState, useEffect } from "react";
 import { motion } from "motion/react";
 import { Check, Clock } from "lucide-react";
 import { ComputedStepTiming, formatDurationShort } from "../lib/stepScheduler";
-import { extractTimeInSeconds } from "../lib/stepTimer";
+import { extractTimeInSeconds, playTimerChime, primeTimerChime } from "../lib/stepTimer";
 import StepTimerPill from "./StepTimerPill";
 
 interface InstructionStepProps {
@@ -43,6 +43,7 @@ export default function InstructionStep({
       setTimeLeft((prev) => {
         if (prev <= 1) {
           setTimerState("idle");
+          playTimerChime();
           return 0;
         }
         return prev - 1;
@@ -53,6 +54,7 @@ export default function InstructionStep({
 
   const handleStart = (e: React.MouseEvent) => {
     e.stopPropagation();
+    primeTimerChime();
     if (timeLeft === 0 && initialTime) {
       setTimeLeft(initialTime);
     }

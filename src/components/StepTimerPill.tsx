@@ -1,12 +1,13 @@
 import React from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { Clock, Pause, Play, RotateCcw } from "lucide-react";
+import { CheckCircle2, Clock, Pause, Play, RotateCcw } from "lucide-react";
 import { formatTimerSeconds } from "../lib/stepTimer";
 
 interface StepTimerPillProps {
   initialTime: number;
   timeLeft: number;
   timerState: "idle" | "running" | "paused";
+  size?: "default" | "lg";
   onStart: (e: React.MouseEvent) => void;
   onPause: (e: React.MouseEvent) => void;
   onReset: (e: React.MouseEvent) => void;
@@ -33,13 +34,15 @@ const DIGIT_EASE = [0.22, 1, 0.36, 1] as const;
 function RollingTimerDigits({
   value,
   reducedMotion,
+  textClassName = "text-sm",
 }: {
   value: string;
   reducedMotion: boolean;
+  textClassName?: string;
 }) {
   if (reducedMotion) {
     return (
-      <span className="font-mono text-sm font-semibold tabular-nums">
+      <span className={`font-mono ${textClassName} font-semibold tabular-nums`}>
         {value}
       </span>
     );
@@ -47,7 +50,7 @@ function RollingTimerDigits({
 
   return (
     <span
-      className="inline-flex items-center font-mono text-sm font-semibold tabular-nums"
+      className={`inline-flex items-center font-mono ${textClassName} font-semibold tabular-nums`}
       aria-label={value}
     >
       {value.split("").map((ch, idx) => {
@@ -99,6 +102,7 @@ export default function StepTimerPill({
   initialTime,
   timeLeft,
   timerState,
+  size = "default",
   onStart,
   onPause,
   onReset,
@@ -106,14 +110,20 @@ export default function StepTimerPill({
   const prefersReducedMotion = Boolean(useReducedMotion());
 
   const isIdleFresh = timerState === "idle" && timeLeft === initialTime;
+  const isDone = !isIdleFresh && timeLeft === 0;
   const isTimerActive = !isIdleFresh;
-  const isTimerRed = isTimerActive && timeLeft <= 5;
-  const isTimerYellow = isTimerActive && timeLeft <= 30 && !isTimerRed;
+  const isTimerRed = isTimerActive && timeLeft <= 5 && !isDone;
+  const isTimerYellow = isTimerActive && timeLeft <= 30 && !isTimerRed && !isDone;
   const progress =
     initialTime > 0
       ? Math.min(1, Math.max(0, (initialTime - timeLeft) / initialTime))
       : 0;
   const formattedTime = formatTimerSeconds(timeLeft);
+
+  const isLg = size === "lg";
+  const heightClass = isLg ? "h-12" : "h-11";
+  const timeTextClass = isLg ? "text-base" : "text-sm";
+  const shrunkWidth = isLg ? "6.25rem" : "5.75rem";
 
   const actionTransition = prefersReducedMotion
     ? { duration: 0.15 }
@@ -121,9 +131,11 @@ export default function StepTimerPill({
 
   return (
     <div
-      className={`relative h-11 w-full rounded-full border overflow-hidden select-none transition-colors duration-300 ${
+      className={`relative ${heightClass} w-full rounded-full border overflow-hidden select-none transition-colors duration-300 ${
         isIdleFresh
           ? "border-primary-dark dark:border-primary bg-primary-dark dark:bg-primary"
+          : isDone
+          ? "border-emerald-400/70 bg-emerald-50 text-emerald-800 dark:border-emerald-700/70 dark:bg-emerald-950/40 dark:text-emerald-300"
           : isTimerRed
           ? "border-red-300 bg-red-50 text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-400"
           : isTimerYellow
@@ -140,7 +152,9 @@ export default function StepTimerPill({
           <motion.div
             aria-hidden="true"
             className={`absolute inset-y-0 left-0 pointer-events-none ${
-              isTimerRed
+              isDone
+                ? "bg-gradient-to-r from-emerald-300/35 via-emerald-200/25 to-emerald-200/10 dark:from-emerald-700/30 dark:via-emerald-800/20 dark:to-transparent"
+                : isTimerRed
                 ? "bg-gradient-to-r from-red-300/45 via-red-200/30 to-red-200/10 dark:from-red-800/40 dark:via-red-900/25 dark:to-transparent"
                 : isTimerYellow
                 ? "bg-gradient-to-r from-amber-300/40 via-amber-200/25 to-amber-200/10 dark:from-amber-800/35 dark:via-amber-900/20 dark:to-transparent"
@@ -157,7 +171,9 @@ export default function StepTimerPill({
           <motion.div
             aria-hidden="true"
             className={`absolute bottom-0 left-0 h-[2.5px] pointer-events-none ${
-              isTimerRed
+              isDone
+                ? "bg-emerald-500/80 dark:bg-emerald-400/80"
+                : isTimerRed
                 ? "bg-red-500/80 dark:bg-red-400/80"
                 : isTimerYellow
                 ? "bg-amber-500/80 dark:bg-amber-400/80"
@@ -230,21 +246,37 @@ export default function StepTimerPill({
         className="absolute inset-0 flex items-center justify-center pointer-events-none z-10"
       >
         <div className="flex items-center gap-2">
-          <Clock
-            className={`w-4 h-4 shrink-0 transition-colors duration-300 ${
-              timerState === "running"
-                ? isTimerRed
-                  ? "text-red-600 dark:text-red-400"
-                  : isTimerYellow
-                  ? "text-amber-600 dark:text-amber-400"
-                  : "text-primary-dark dark:text-primary"
-                : "text-muted-foreground"
-            }`}
-          />
-          <RollingTimerDigits
-            value={formattedTime}
-            reducedMotion={prefersReducedMotion}
-          />
+          {isDone ? (
+            <motion.span
+              key="done-badge"
+              initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.75 }}
+              animate={{ opacity: 1, scale: 1 }}
+              transition={prefersReducedMotion ? { duration: 0.15 } : RESET_SPRING}
+              className={`inline-flex items-center gap-1.5 font-semibold ${timeTextClass}`}
+            >
+              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+              <span>Done</span>
+            </motion.span>
+          ) : (
+            <>
+              <Clock
+                className={`w-4 h-4 shrink-0 transition-colors duration-300 ${
+                  timerState === "running"
+                    ? isTimerRed
+                      ? "text-red-600 dark:text-red-400"
+                      : isTimerYellow
+                      ? "text-amber-600 dark:text-amber-400"
+                      : "text-primary-dark dark:text-primary"
+                    : "text-muted-foreground"
+                }`}
+              />
+              <RollingTimerDigits
+                value={formattedTime}
+                reducedMotion={prefersReducedMotion}
+                textClassName={timeTextClass}
+              />
+            </>
+          )}
         </div>
       </motion.div>
 
@@ -254,7 +286,7 @@ export default function StepTimerPill({
         onClick={timerState === "running" ? onPause : onStart}
         initial={false}
         animate={{
-          width: isIdleFresh ? "100%" : "5.75rem",
+          width: isIdleFresh ? "100%" : shrunkWidth,
         }}
         transition={actionTransition}
         whileTap={prefersReducedMotion ? undefined : { scale: 0.98 }}
@@ -305,7 +337,7 @@ export default function StepTimerPill({
               className="relative z-10 flex items-center justify-center gap-2"
             >
               <Play className="w-3.5 h-3.5 fill-current shrink-0" />
-              <span className="font-mono text-sm font-semibold tabular-nums">
+              <span className={`font-mono ${timeTextClass} font-semibold tabular-nums`}>
                 {formattedTime}
               </span>
             </motion.span>

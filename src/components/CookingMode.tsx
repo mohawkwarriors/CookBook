@@ -7,8 +7,6 @@ import {
   Check,
   CheckCircle2,
   RotateCcw,
-  Play,
-  Pause,
   Clock,
   ListChecks,
   Maximize2,
@@ -18,13 +16,14 @@ import {
 import { Ingredient, MeasurementSystem, Recipe } from "../types";
 import { parseInstructionChapters, parseIngredientGroups } from "../lib/recipeComponents";
 import { ComputedSchedule, formatClockTime, formatDurationShort } from "../lib/stepScheduler";
-import { extractTimeInSeconds, formatTimerSeconds } from "../lib/stepTimer";
+import { extractTimeInSeconds, playTimerChime, primeTimerChime } from "../lib/stepTimer";
 import {
   formatIngredientMeasurement,
   getCleanIngredientDisplayName,
   getRecipeDefaultUnitSystem,
 } from "../lib/ingredientMeasurements";
 import IngredientGroupCards from "./IngredientGroupCards";
+import StepTimerPill from "./StepTimerPill";
 import UnitSystemToggle from "./UnitSystemToggle";
 import { useBodyScrollLock } from "../hooks/useBodyScrollLock";
 
@@ -41,43 +40,6 @@ interface CookingModeProps {
   onToggleIngredientComplete: (ingIdx: number) => void;
   onClose: () => void;
 }
-
-const playTimerChime = () => {
-  try {
-    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const now = ctx.currentTime;
-
-    const osc1 = ctx.createOscillator();
-    const gain1 = ctx.createGain();
-    osc1.type = "sine";
-    osc1.frequency.setValueAtTime(587.33, now);
-    gain1.gain.setValueAtTime(0.3, now);
-    gain1.gain.exponentialRampToValueAtTime(0.001, now + 0.5);
-    osc1.connect(gain1);
-    gain1.connect(ctx.destination);
-    osc1.start(now);
-    osc1.stop(now + 0.5);
-
-    const osc2 = ctx.createOscillator();
-    const gain2 = ctx.createGain();
-    osc2.type = "sine";
-    osc2.frequency.setValueAtTime(880, now + 0.2);
-    gain2.gain.setValueAtTime(0.3, now + 0.2);
-    gain2.gain.exponentialRampToValueAtTime(0.001, now + 0.8);
-    osc2.connect(gain2);
-    gain2.connect(ctx.destination);
-    osc2.start(now + 0.2);
-    osc2.stop(now + 0.8);
-
-    setTimeout(() => {
-      ctx.close().catch(() => {});
-    }, 1000);
-  } catch {
-    // AudioContext permission guard
-  }
-};
 
 export default function CookingMode({
   recipe,
@@ -261,18 +223,18 @@ export default function CookingMode({
 
   const initialTime = extractTimeInSeconds(currentInstruction);
   const [timeLeft, setTimeLeft] = useState<number>(initialTime || 0);
-  const [timerRunning, setTimerRunning] = useState<boolean>(false);
+  const [timerState, setTimerState] = useState<"idle" | "running" | "paused">("idle");
   const timerRef = useRef<NodeJS.Timeout | null>(null);
 
   useEffect(() => {
     if (timerRef.current) clearInterval(timerRef.current);
     const newInitial = extractTimeInSeconds(currentInstruction);
     setTimeLeft(newInitial || 0);
-    setTimerRunning(false);
+    setTimerState("idle");
   }, [currentStep, currentInstruction]);
 
   useEffect(() => {
-    if (!timerRunning) {
+    if (timerState !== "running") {
       if (timerRef.current) {
         clearInterval(timerRef.current);
         timerRef.current = null;
@@ -287,7 +249,7 @@ export default function CookingMode({
             clearInterval(timerRef.current);
             timerRef.current = null;
           }
-          setTimerRunning(false);
+          setTimerState("idle");
           playTimerChime();
           return 0;
         }
@@ -301,7 +263,27 @@ export default function CookingMode({
         timerRef.current = null;
       }
     };
-  }, [timerRunning]);
+  }, [timerState]);
+
+  const handleTimerStart = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    primeTimerChime();
+    if (timeLeft === 0 && initialTime) {
+      setTimeLeft(initialTime);
+    }
+    setTimerState("running");
+  };
+
+  const handleTimerPause = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    setTimerState("paused");
+  };
+
+  const handleTimerReset = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    setTimerState("idle");
+    setTimeLeft(initialTime || 0);
+  };
 
   const handlePrev = () => {
     if (isFinished) {
@@ -673,61 +655,18 @@ export default function CookingMode({
                   </div>
                 )}
 
-                {/* Built-in Step Timer Pill */}
+                {/* Built-in Step Timer Pill (synced Option A Apple Fluid animation) */}
                 {initialTime !== null && (
-                  <div className="pt-1 sm:pt-2">
-                    <div className="inline-flex flex-wrap items-center gap-3 sm:gap-4 rounded-2xl sm:rounded-full border border-border bg-secondary/50 pl-4 pr-2.5 py-2 max-w-full">
-                      <div className="flex items-center gap-2.5">
-                        <Clock className={`w-4 h-4 shrink-0 ${timerRunning ? "text-primary-dark animate-pulse" : "text-muted-foreground"}`} />
-                        <span
-                          className={`font-mono text-xl font-semibold tabular-nums ${
-                            timeLeft === 0 ? "text-red-500" : "text-foreground"
-                          }`}
-                        >
-                          {formatTimerSeconds(timeLeft)}
-                        </span>
-                      </div>
-
-                      <div className="flex items-center gap-1.5">
-                        {timerRunning ? (
-                          <button
-                            type="button"
-                            onClick={() => setTimerRunning(false)}
-                            className="h-9 px-4 rounded-full bg-foreground text-background text-xs font-medium flex items-center gap-1.5 cursor-pointer hover:opacity-85"
-                          >
-                            <Pause className="w-3.5 h-3.5 fill-current" />
-                            <span>Pause</span>
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (timeLeft === 0) setTimeLeft(initialTime || 0);
-                              setTimerRunning(true);
-                            }}
-                            className="h-9 px-4 rounded-full bg-primary-dark text-primary-foreground dark:bg-primary dark:text-primary-foreground text-xs font-semibold flex items-center gap-1.5 cursor-pointer hover:brightness-95"
-                          >
-                            <Play className="w-3.5 h-3.5 fill-current" />
-                            <span>{timeLeft === 0 ? "Restart" : timeLeft < initialTime ? "Resume" : "Start Timer"}</span>
-                          </button>
-                        )}
-
-                        {timeLeft !== initialTime && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setTimerRunning(false);
-                              setTimeLeft(initialTime || 0);
-                            }}
-                            className="w-9 h-9 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary cursor-pointer"
-                            title="Reset timer"
-                            aria-label="Reset timer"
-                          >
-                            <RotateCcw className="w-4 h-4" />
-                          </button>
-                        )}
-                      </div>
-                    </div>
+                  <div className="pt-1 sm:pt-2 w-full">
+                    <StepTimerPill
+                      initialTime={initialTime}
+                      timeLeft={timeLeft}
+                      timerState={timerState}
+                      size="lg"
+                      onStart={handleTimerStart}
+                      onPause={handleTimerPause}
+                      onReset={handleTimerReset}
+                    />
                   </div>
                 )}
               </motion.div>
