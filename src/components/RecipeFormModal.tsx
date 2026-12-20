@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, Suspense } from "react";
+import React, { useState, useEffect, useLayoutEffect, useCallback, useRef, Suspense } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import {
   Loader2,
@@ -134,6 +134,81 @@ function parseIngredientAmount(amountText: string, fallbackAmount: number): numb
   const parsed = parseFloat(trimmed);
   if (Number.isFinite(parsed) && parsed >= 0) return parsed;
   return Number.isFinite(fallbackAmount) && fallbackAmount >= 0 ? fallbackAmount : 0;
+}
+
+function StepTextarea({
+  value,
+  ...props
+}: React.TextareaHTMLAttributes<HTMLTextAreaElement>) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+
+  const adjustHeight = useCallback(() => {
+    const el = ref.current;
+    if (!el) return;
+
+    const scrollPositions: Array<{ node: HTMLElement; top: number }> = [];
+    let parent = el.parentElement;
+    while (parent) {
+      if (parent.scrollHeight > parent.clientHeight) {
+        scrollPositions.push({ node: parent, top: parent.scrollTop });
+      }
+      parent = parent.parentElement;
+    }
+    const windowScrollX = window.scrollX;
+    const windowScrollY = window.scrollY;
+
+    el.style.height = "auto";
+    const computed = window.getComputedStyle(el);
+    const borderHeight =
+      parseFloat(computed.borderTopWidth || "0") +
+      parseFloat(computed.borderBottomWidth || "0");
+    el.style.height = `${Math.ceil(el.scrollHeight + borderHeight)}px`;
+
+    for (const { node, top } of scrollPositions) {
+      if (node.scrollTop !== top) {
+        node.scrollTop = top;
+      }
+    }
+    if (window.scrollY !== windowScrollY) {
+      window.scrollTo(windowScrollX, windowScrollY);
+    }
+  }, []);
+
+  useLayoutEffect(() => {
+    adjustHeight();
+  }, [value, adjustHeight]);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+
+    let cancelled = false;
+    let prevWidth = el.clientWidth;
+    const observer =
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver((entries) => {
+            const nextWidth = entries[0]?.contentRect.width ?? el.clientWidth;
+            if (Math.abs(nextWidth - prevWidth) > 0.5) {
+              prevWidth = nextWidth;
+              adjustHeight();
+            }
+          })
+        : null;
+    observer?.observe(el);
+
+    if (typeof document !== "undefined" && document.fonts?.ready) {
+      document.fonts.ready.then(() => {
+        if (!cancelled) adjustHeight();
+      });
+    }
+
+    return () => {
+      cancelled = true;
+      observer?.disconnect();
+    };
+  }, [adjustHeight]);
+
+  return <textarea ref={ref} value={value} {...props} />;
 }
 
 export default function RecipeFormModal({
@@ -1598,14 +1673,14 @@ export default function RecipeFormModal({
                     <span className="w-7 h-7 mt-1.5 flex items-center justify-center bg-foreground text-background text-xs font-semibold rounded-full shrink-0 tabular-nums">
                       {index + 1}
                     </span>
-                    <textarea
+                    <StepTextarea
                       rows={2}
                       aria-label={`Step ${index + 1} instruction`}
                       placeholder={`Step ${index + 1}...`}
                       required
                       value={step}
                       onChange={(e) => handleInstructionChange(index, e.target.value)}
-                      className="flex-1 min-w-0 px-3.5 py-2.5 bg-card text-foreground border border-border rounded-xl text-base sm:text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring resize-y"
+                      className="flex-1 min-w-0 px-3.5 py-2.5 bg-card text-foreground border border-border rounded-xl text-base sm:text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring resize-none overflow-hidden"
                     />
                     <button
                       type="button"
