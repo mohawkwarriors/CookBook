@@ -2490,6 +2490,11 @@ export default function App() {
             goBackOr(buildRecipePath(slug, false));
           }
         }}
+        recipePath={
+          activeRecipe && activeRecipe.id
+            ? buildRecipePath(getSlugForRecipe(activeRecipe))
+            : undefined
+        }
         shareUrl={
           activeRecipe && activeRecipe.id && typeof window !== "undefined"
             ? `${window.location.origin}${buildRecipePath(getSlugForRecipe(activeRecipe))}`

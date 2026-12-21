@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo, Suspense } from "react";
+import React, { useState, useEffect, useRef, useMemo, Suspense, useSyncExternalStore } from "react";
 import { motion, AnimatePresence, useMotionValue, useTransform, useReducedMotion } from "motion/react";
 import {
   X,
@@ -51,7 +51,14 @@ import {
   computeStepSchedule,
   buildTargetDate,
 } from "../lib/stepScheduler";
+import { buildRecipePath } from "../lib/router";
+import {
+  buildRecipeKey,
+  hasRunningTimerForRecipe,
+  subscribeRunningState,
+} from "../lib/timerStore";
 import { useBodyScrollLock } from "../hooks/useBodyScrollLock";
+import { useWakeLock } from "../hooks/useWakeLock";
 
 interface RecipeModalProps {
   recipe: Recipe | null;
@@ -62,6 +69,7 @@ interface RecipeModalProps {
   isSuspended?: boolean;
   isCookingModeOpen?: boolean;
   onCookingModeChange?: (open: boolean) => void;
+  recipePath?: string;
   shareUrl?: string;
   onBookmark?: (recipe: Recipe, anchorEl?: HTMLElement | null) => void;
   onClose: () => void;
@@ -94,6 +102,7 @@ export default function RecipeModal({
   isSuspended = false,
   isCookingModeOpen: controlledCookingModeOpen,
   onCookingModeChange,
+  recipePath,
   shareUrl,
   onBookmark,
   onClose,
@@ -166,6 +175,19 @@ export default function RecipeModal({
   }, [isOpen, recipe?.id, bodyScrollY]);
 
   useBodyScrollLock(Boolean(isOpen && recipe));
+
+  const effectiveRecipePath =
+    recipePath || (recipe?.slug ? buildRecipePath(recipe.slug) : "/");
+  const { recipeKey: activeTimerRecipeKey } = useMemo(
+    () => buildRecipeKey(recipe?.id, recipe?.title || "Cookbook"),
+    [recipe?.id, recipe?.title]
+  );
+  const hasRunningRecipeTimer = useSyncExternalStore(
+    subscribeRunningState,
+    () => Boolean(isOpen && recipe && hasRunningTimerForRecipe(activeTimerRecipeKey)),
+    () => false
+  );
+  useWakeLock(hasRunningRecipeTimer);
 
   const parsedMethod = useMemo(
     () => parseInstructionChapters(recipe?.instructions ?? []),
@@ -1286,6 +1308,9 @@ export default function RecipeModal({
                               return (
                                 <div key={block.item.idx} className="py-1">
                                   <InstructionStep
+                                    recipeId={recipe.id}
+                                    recipeTitle={recipe.title}
+                                    recipePath={effectiveRecipePath}
                                     step={block.item.step}
                                     idx={block.item.idx}
                                     stepNumber={block.item.displayNumber}
@@ -1311,6 +1336,9 @@ export default function RecipeModal({
                                 {block.items.map((s) => (
                                   <InstructionStep
                                     key={s.idx}
+                                    recipeId={recipe.id}
+                                    recipeTitle={recipe.title}
+                                    recipePath={effectiveRecipePath}
                                     step={s.step}
                                     idx={s.idx}
                                     stepNumber={s.displayNumber}
@@ -1498,6 +1526,7 @@ export default function RecipeModal({
               >
                 <CookingMode
                   recipe={recipe}
+                  recipePath={effectiveRecipePath}
                   servings={servings}
                   isOpen={isCookingModeOpen}
                   unitSystem={unitSystem}

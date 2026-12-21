@@ -1,13 +1,17 @@
-import React, { useState, useEffect } from "react";
+import React from "react";
 import { motion, useReducedMotion } from "motion/react";
 import { Clock } from "lucide-react";
 import { ComputedStepTiming, formatDurationShort } from "../lib/stepScheduler";
-import { extractTimeInSeconds, playTimerChime, primeTimerChime } from "../lib/stepTimer";
+import { extractTimeInSeconds } from "../lib/stepTimer";
 import { APPLE_EASE, APPLE_POP_SPRING, REDUCED_MOTION_TRANSITION } from "../lib/motionPresets";
+import { useStepTimer } from "../hooks/useStepTimer";
 import StepTimerPill from "./StepTimerPill";
 
 interface InstructionStepProps {
   key?: React.Key;
+  recipeId?: string;
+  recipeTitle?: string;
+  recipePath?: string;
   step: string;
   idx: number;
   stepNumber?: number;
@@ -19,6 +23,9 @@ interface InstructionStepProps {
 }
 
 export default function InstructionStep({
+  recipeId,
+  recipeTitle,
+  recipePath,
   step,
   idx,
   stepNumber,
@@ -30,49 +37,23 @@ export default function InstructionStep({
 }: InstructionStepProps) {
   const prefersReducedMotion = Boolean(useReducedMotion());
   const initialTime = extractTimeInSeconds(step);
-
-  const [timeLeft, setTimeLeft] = useState(initialTime || 0);
-  const [timerState, setTimerState] = useState<"idle" | "running" | "paused">("idle");
-
-  useEffect(() => {
-    setTimeLeft(initialTime || 0);
-    setTimerState("idle");
-  }, [step, initialTime]);
-
-  useEffect(() => {
-    if (timerState !== "running") return;
-    const interval = setInterval(() => {
-      setTimeLeft((prev) => {
-        if (prev <= 1) {
-          setTimerState("idle");
-          playTimerChime();
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-    return () => clearInterval(interval);
-  }, [timerState]);
-
-  const handleStart = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    primeTimerChime();
-    if (timeLeft === 0 && initialTime) {
-      setTimeLeft(initialTime);
-    }
-    setTimerState("running");
-  };
-
-  const handlePause = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    setTimerState("paused");
-  };
-
-  const handleStop = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    setTimerState("idle");
-    setTimeLeft(initialTime || 0);
-  };
+  const {
+    timeLeft,
+    timerState,
+    isActiveOrPaused,
+    notificationSupport,
+    onStart: handleStart,
+    onPause: handlePause,
+    onReset: handleStop,
+  } = useStepTimer({
+    recipeId,
+    recipeTitle,
+    recipePath,
+    stepIdx: idx,
+    stepNumber: stepNumber ?? idx + 1,
+    stepText: step,
+    initialTime,
+  });
 
   return (
     <motion.div
@@ -185,15 +166,22 @@ export default function InstructionStep({
           </p>
 
           {/* Full-Width Apple Fluid Morphing Pill Step Timer */}
-          {initialTime !== null && !isCompleted && (
-            <StepTimerPill
-              initialTime={initialTime}
-              timeLeft={timeLeft}
-              timerState={timerState}
-              onStart={handleStart}
-              onPause={handlePause}
-              onReset={handleStop}
-            />
+          {initialTime !== null && (!isCompleted || isActiveOrPaused) && (
+            <div className="space-y-1.5">
+              <StepTimerPill
+                initialTime={initialTime}
+                timeLeft={timeLeft}
+                timerState={timerState}
+                onStart={handleStart}
+                onPause={handlePause}
+                onReset={handleStop}
+              />
+              {timerState === "running" && notificationSupport === "ios-needs-install" && (
+                <p className="text-[11px] text-muted-foreground px-1">
+                  Add Cookbook to your Home Screen to get alerts when your phone is locked.
+                </p>
+              )}
+            </div>
           )}
         </div>
       </div>

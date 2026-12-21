@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { extractTimeInSeconds, formatTimerSeconds } from "../stepTimer";
+import {
+  extractTimeInSeconds,
+  extractTimerActionLabel,
+  formatTimerDurationWords,
+  formatTimerFinishTime,
+  formatTimerSeconds,
+  hashStepText,
+} from "../stepTimer";
 
 describe("extractTimeInSeconds", () => {
   it("parses integer hours, minutes, and seconds", () => {
@@ -45,5 +52,78 @@ describe("formatTimerSeconds", () => {
     expect(formatTimerSeconds(65)).toBe("01:05");
     expect(formatTimerSeconds(3661)).toBe("1:01:01");
     expect(formatTimerSeconds(-10)).toBe("00:00");
+  });
+});
+
+describe("extractTimerActionLabel", () => {
+  it("extracts exact culinary verbs for common cooking and storage steps", () => {
+    expect(extractTimerActionLabel("Bake for 25 minutes until golden.")).toBe("Bake");
+    expect(extractTimerActionLabel("Cover and refrigerate for 2 hours.")).toBe("Refrigerate");
+    expect(extractTimerActionLabel("Chill in the fridge for 30 minutes.")).toBe("Chill");
+    expect(extractTimerActionLabel("Simmer 10-15 minutes until thickened.")).toBe("Simmer");
+    expect(extractTimerActionLabel("Marinate for 4 hours.")).toBe("Marinate");
+    expect(extractTimerActionLabel("Marinate in the fridge for 4 hours.")).toBe("Marinate");
+    expect(extractTimerActionLabel("Place in the fridge for 2 hours.")).toBe("Refrigerate");
+    expect(extractTimerActionLabel("Let the dough rise in a warm spot for 1 hour.")).toBe("Rise");
+    expect(extractTimerActionLabel("Proof for 45 minutes until puffy.")).toBe("Proof");
+    expect(extractTimerActionLabel("Freeze for 20 minutes to firm up.")).toBe("Freeze");
+    expect(extractTimerActionLabel("Braise for 1.5 hours until tender.")).toBe("Braise");
+    expect(extractTimerActionLabel("Air fry at 400°F for 12 minutes.")).toBe("Air fry");
+  });
+
+  it("picks the action closest to the duration in multi-clause steps", () => {
+    expect(
+      extractTimerActionLabel("Transfer to a wire rack and let rest for 15 minutes.")
+    ).toBe("Rest");
+    expect(
+      extractTimerActionLabel("Remove from heat and let cool for 10 minutes before slicing.")
+    ).toBe("Cool");
+    expect(
+      extractTimerActionLabel("Turn off heat and let stand, covered, for 10 minutes.")
+    ).toBe("Rest");
+    expect(
+      extractTimerActionLabel("Pressure cook on high for 8 minutes, then natural release for 10 minutes.")
+    ).toBe("Pressure cook");
+  });
+
+  it("ignores past participles like preheated when another action verb governs the duration", () => {
+    expect(extractTimerActionLabel("Bake in a preheated oven for 25 minutes.")).toBe("Bake");
+    expect(extractTimerActionLabel("Roast in the preheated skillet for 18 minutes.")).toBe("Roast");
+  });
+
+  it("falls back to Step N or Timer when no culinary verb is found", () => {
+    expect(extractTimerActionLabel("Wait 5 minutes.", 3)).toBe("Step 3");
+    expect(extractTimerActionLabel("Hold for 2 minutes.")).toBe("Timer");
+  });
+});
+
+describe("formatTimerFinishTime", () => {
+  it("formats same-day, tomorrow, and later-day timestamps cleanly", () => {
+    const base = new Date(2026, 11, 20, 18, 0, 0).getTime();
+    const sameDay = new Date(2026, 11, 20, 18, 42, 0).getTime();
+    const tomorrow = new Date(2026, 11, 21, 8, 0, 0).getTime();
+    const twoDays = new Date(2026, 11, 22, 9, 15, 0).getTime();
+
+    expect(formatTimerFinishTime(sameDay, base)).toMatch(/6:42/);
+    expect(formatTimerFinishTime(tomorrow, base)).toMatch(/^Tomorrow at /);
+    expect(formatTimerFinishTime(twoDays, base)).toMatch(/ at /);
+    expect(formatTimerFinishTime(twoDays, base)).not.toMatch(/^Tomorrow/);
+  });
+});
+
+describe("formatTimerDurationWords", () => {
+  it("formats seconds, minutes, and compound hours concisely", () => {
+    expect(formatTimerDurationWords(45)).toBe("45 sec");
+    expect(formatTimerDurationWords(1500)).toBe("25 min");
+    expect(formatTimerDurationWords(150)).toBe("2 min 30 sec");
+    expect(formatTimerDurationWords(3600)).toBe("1 hr");
+    expect(formatTimerDurationWords(5400)).toBe("1 hr 30 min");
+  });
+});
+
+describe("hashStepText", () => {
+  it("produces stable hashes invariant to extra whitespace and changes when text changes", () => {
+    expect(hashStepText("Bake for 20 minutes")).toBe(hashStepText("  Bake  for   20 minutes "));
+    expect(hashStepText("Bake for 20 minutes")).not.toBe(hashStepText("Bake for 30 minutes"));
   });
 });

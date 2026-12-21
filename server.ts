@@ -10,6 +10,14 @@ import {
   generateRecipeFromPreferences,
   searchTopRecipes,
 } from "./src/lib/geminiRecipes";
+import {
+  getVapidConfig,
+  hashEndpointForRouting,
+  MAX_TIMERS_PER_DEVICE,
+  parseCancelTimerRequest,
+  parseScheduleTimerRequest,
+} from "./src/lib/timerApiValidation";
+import { sendWebPushNotification } from "./src/lib/webPush";
 
 dotenv.config();
 
@@ -305,6 +313,98 @@ app.get("/api/search-recipe-images", async (req, res) => {
 
   res.setHeader("Cache-Control", "no-store");
   res.json({ photos: photos.slice(0, 6), provider: "wikimedia", configured });
+});
+
+// Local dev timer push routes (mirrors Cloudflare Durable Object TimerAlarmDO)
+const devTimerAlarms = new Map<
+  string,
+  Map<string, { revision: string; handle: ReturnType<typeof setTimeout> }>
+>();
+
+app.get("/api/timers/vapid-public-key", (_req, res) => {
+  const vapid = getVapidConfig(process.env);
+  res.setHeader("Cache-Control", "public, max-age=300");
+  res.json(vapid.enabled ? { enabled: true, publicKey: vapid.publicKey } : { enabled: false, publicKey: null });
+});
+
+app.post("/api/timers/schedule", async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  const vapid = getVapidConfig(process.env);
+  if (!vapid.enabled) {
+    res.status(503).json({ error: "Timer push notifications are not configured on this server." });
+    return;
+  }
+
+  const parsed = parseScheduleTimerRequest(req.body);
+  if (!parsed.ok) {
+    res.status(400).json({ error: parsed.error });
+    return;
+  }
+
+  const deviceKey = await hashEndpointForRouting(parsed.data.subscription.endpoint);
+  let bucket = devTimerAlarms.get(deviceKey);
+  if (!bucket) {
+    bucket = new Map();
+    devTimerAlarms.set(deviceKey, bucket);
+  }
+
+  const existing = bucket.get(parsed.data.timerId);
+  if (!existing && bucket.size >= MAX_TIMERS_PER_DEVICE) {
+    res.status(429).json({ error: "Maximum active timers reached for this device." });
+    return;
+  }
+  if (existing) {
+    clearTimeout(existing.handle);
+  }
+
+  const endTimeMs = Date.now() + parsed.data.remainingMs;
+  const { timerId, revision, subscription, payload } = parsed.data;
+  const handle = setTimeout(async () => {
+    const currentBucket = devTimerAlarms.get(deviceKey);
+    const current = currentBucket?.get(timerId);
+    if (!current || current.revision !== revision) return;
+    currentBucket?.delete(timerId);
+    if (currentBucket && currentBucket.size === 0) {
+      devTimerAlarms.delete(deviceKey);
+    }
+    try {
+      await sendWebPushNotification({
+        subscription,
+        payload,
+        vapidPublicKey: vapid.publicKey,
+        vapidPrivateKey: vapid.privateKey,
+        vapidSubject: vapid.subject,
+        ttlSeconds: 300,
+        urgency: "high",
+      });
+    } catch (err) {
+      console.warn("Dev Web Push delivery error:", err);
+    }
+  }, Math.min(parsed.data.remainingMs, 2_147_483_647));
+
+  bucket.set(timerId, { revision, handle });
+  res.json({ ok: true, timerId, endTimeMs });
+});
+
+app.post("/api/timers/cancel", async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  const parsed = parseCancelTimerRequest(req.body);
+  if (!parsed.ok) {
+    res.status(400).json({ error: parsed.error });
+    return;
+  }
+
+  const deviceKey = await hashEndpointForRouting(parsed.data.endpoint);
+  const bucket = devTimerAlarms.get(deviceKey);
+  const existing = bucket?.get(parsed.data.timerId);
+  if (existing && (!parsed.data.revision || existing.revision === parsed.data.revision)) {
+    clearTimeout(existing.handle);
+    bucket!.delete(parsed.data.timerId);
+    if (bucket!.size === 0) {
+      devTimerAlarms.delete(deviceKey);
+    }
+  }
+  res.json({ ok: true });
 });
 
 // Configure Vite integration or static file serving

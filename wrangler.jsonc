@@ -8,5 +8,19 @@
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
     "run_worker_first": ["/api/*"]
-  }
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "TIMER_ALARMS",
+        "class_name": "TimerAlarmDO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["TimerAlarmDO"]
+    }
+  ]
 }

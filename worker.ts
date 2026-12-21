@@ -7,6 +7,37 @@ import {
   searchTopRecipes,
 } from "./src/lib/geminiRecipes";
 
+import {
+  getVapidConfig,
+  hashEndpointForRouting,
+  MAX_TIMERS_PER_DEVICE,
+  parseCancelTimerRequest,
+  parseScheduleTimerRequest,
+} from "./src/lib/timerApiValidation";
+import { PushSubscriptionData, sendWebPushNotification, WebPushPayload } from "./src/lib/webPush";
+
+interface DurableObjectStubLike {
+  fetch(input: Request | string, init?: RequestInit): Promise<Response>;
+}
+
+interface DurableObjectNamespaceLike {
+  idFromName(name: string): unknown;
+  get(id: unknown): DurableObjectStubLike;
+}
+
+interface DurableObjectStorageLike {
+  get<T = unknown>(key: string): Promise<T | undefined>;
+  put(key: string, value: unknown): Promise<void>;
+  delete(key: string): Promise<boolean>;
+  list<T = unknown>(options?: { prefix?: string }): Promise<Map<string, T>>;
+  setAlarm(scheduledTime: number | Date): Promise<void>;
+  deleteAlarm(): Promise<void>;
+}
+
+interface DurableObjectStateLike {
+  storage: DurableObjectStorageLike;
+}
+
 interface WorkerEnv {
   ASSETS: {
     fetch(request: Request): Promise<Response>;
@@ -15,6 +46,10 @@ interface WorkerEnv {
   BRAVE_SEARCH_API_KEY?: string;
   GEMINI_API_KEY?: string;
   GEMINI_MODEL?: string;
+  VAPID_PUBLIC_KEY?: string;
+  VAPID_PRIVATE_KEY?: string;
+  VAPID_SUBJECT?: string;
+  TIMER_ALARMS?: DurableObjectNamespaceLike;
 }
 
 interface WorkerExecutionContext {
@@ -405,6 +440,230 @@ export default {
       });
     }
 
+    if (normalizedPath === "/api/timers/vapid-public-key") {
+      if (request.method !== "GET") {
+        return Response.json(
+          { error: "Method not allowed. Use GET." },
+          { status: 405, headers: { Allow: "GET", "Cache-Control": "no-store" } }
+        );
+      }
+      const vapid = getVapidConfig(env);
+      return Response.json(
+        vapid.enabled ? { enabled: true, publicKey: vapid.publicKey } : { enabled: false, publicKey: null },
+        { headers: { "Cache-Control": "public, max-age=300" } }
+      );
+    }
+
+    if (normalizedPath === "/api/timers/schedule" || normalizedPath === "/api/timers/cancel") {
+      if (request.method === "OPTIONS") {
+        return new Response(null, {
+          status: 204,
+          headers: { Allow: "POST, OPTIONS", "Cache-Control": "no-store" },
+        });
+      }
+      if (request.method !== "POST") {
+        return Response.json(
+          { error: "Method not allowed. Use POST." },
+          { status: 405, headers: { Allow: "POST, OPTIONS", "Cache-Control": "no-store" } }
+        );
+      }
+      if (!env.TIMER_ALARMS || !getVapidConfig(env).enabled) {
+        return Response.json(
+          { error: "Timer push notifications are not configured on this server." },
+          { status: 503, headers: { "Cache-Control": "no-store" } }
+        );
+      }
+
+      let body: unknown = null;
+      try {
+        body = await request.json();
+      } catch {
+        return Response.json(
+          { error: "Invalid JSON request body." },
+          { status: 400, headers: { "Cache-Control": "no-store" } }
+        );
+      }
+
+      if (normalizedPath === "/api/timers/schedule") {
+        const parsed = parseScheduleTimerRequest(body);
+        if (!parsed.ok) {
+          return Response.json(
+            { error: parsed.error },
+            { status: 400, headers: { "Cache-Control": "no-store" } }
+          );
+        }
+        const routeHash = await hashEndpointForRouting(parsed.data.subscription.endpoint);
+        const stub = env.TIMER_ALARMS.get(env.TIMER_ALARMS.idFromName(routeHash));
+        return stub.fetch("https://timer-alarm.internal/schedule", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(parsed.data),
+        });
+      }
+
+      const parsed = parseCancelTimerRequest(body);
+      if (!parsed.ok) {
+        return Response.json(
+          { error: parsed.error },
+          { status: 400, headers: { "Cache-Control": "no-store" } }
+        );
+      }
+      const routeHash = await hashEndpointForRouting(parsed.data.endpoint);
+      const stub = env.TIMER_ALARMS.get(env.TIMER_ALARMS.idFromName(routeHash));
+      return stub.fetch("https://timer-alarm.internal/cancel", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(parsed.data),
+      });
+    }
+
     return env.ASSETS.fetch(request);
   },
 };
+
+interface StoredAlarmRecord {
+  timerId: string;
+  revision: string;
+  endTimeMs: number;
+  subscription: PushSubscriptionData;
+  payload: WebPushPayload;
+  attempts: number;
+}
+
+const ALARM_KEY_PREFIX = "t:";
+const MAX_ALARM_ATTEMPTS = 3;
+
+export class TimerAlarmDO {
+  private readonly state: DurableObjectStateLike;
+  private readonly env: WorkerEnv;
+
+  constructor(state: DurableObjectStateLike, env: WorkerEnv) {
+    this.state = state;
+    this.env = env;
+  }
+
+  private async syncNextAlarm(): Promise<void> {
+    const records = await this.state.storage.list<StoredAlarmRecord>({ prefix: ALARM_KEY_PREFIX });
+    let earliest = Infinity;
+    for (const record of records.values()) {
+      if (record.endTimeMs < earliest) earliest = record.endTimeMs;
+    }
+    if (Number.isFinite(earliest)) {
+      await this.state.storage.setAlarm(Math.max(Date.now() + 500, earliest));
+    } else {
+      await this.state.storage.deleteAlarm();
+    }
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+
+    if (url.pathname === "/schedule" && request.method === "POST") {
+      const parsed = parseScheduleTimerRequest(await request.json());
+      if (!parsed.ok) {
+        return Response.json({ error: parsed.error }, { status: 400 });
+      }
+      const key = `${ALARM_KEY_PREFIX}${parsed.data.timerId}`;
+      const existing = await this.state.storage.get<StoredAlarmRecord>(key);
+
+      if (!existing) {
+        const all = await this.state.storage.list<StoredAlarmRecord>({ prefix: ALARM_KEY_PREFIX });
+        if (all.size >= MAX_TIMERS_PER_DEVICE) {
+          return Response.json(
+            { error: "Maximum active timers reached for this device." },
+            { status: 429 }
+          );
+        }
+      }
+
+      // Compute endTimeMs strictly from server clock to avoid client clock skew
+      const endTimeMs = Date.now() + parsed.data.remainingMs;
+      const record: StoredAlarmRecord = {
+        timerId: parsed.data.timerId,
+        revision: parsed.data.revision,
+        endTimeMs,
+        subscription: parsed.data.subscription,
+        payload: parsed.data.payload,
+        attempts: 0,
+      };
+      await this.state.storage.put(key, record);
+      await this.syncNextAlarm();
+
+      return Response.json(
+        { ok: true, timerId: record.timerId, endTimeMs: record.endTimeMs },
+        { headers: { "Cache-Control": "no-store" } }
+      );
+    }
+
+    if (url.pathname === "/cancel" && request.method === "POST") {
+      const parsed = parseCancelTimerRequest(await request.json());
+      if (!parsed.ok) {
+        return Response.json({ error: parsed.error }, { status: 400 });
+      }
+      const key = `${ALARM_KEY_PREFIX}${parsed.data.timerId}`;
+      const existing = await this.state.storage.get<StoredAlarmRecord>(key);
+      if (existing && (!parsed.data.revision || existing.revision === parsed.data.revision)) {
+        await this.state.storage.delete(key);
+        await this.syncNextAlarm();
+      }
+      return Response.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
+    }
+
+    return Response.json({ error: "Not found." }, { status: 404 });
+  }
+
+  async alarm(): Promise<void> {
+    const vapid = getVapidConfig(this.env);
+    const now = Date.now();
+    const records = await this.state.storage.list<StoredAlarmRecord>({ prefix: ALARM_KEY_PREFIX });
+
+    for (const [key, record] of records.entries()) {
+      if (record.endTimeMs > now + 1500) continue;
+
+      if (!vapid.enabled) {
+        await this.state.storage.delete(key);
+        continue;
+      }
+
+      try {
+        const result = await sendWebPushNotification({
+          subscription: record.subscription,
+          payload: record.payload,
+          vapidPublicKey: vapid.publicKey,
+          vapidPrivateKey: vapid.privateKey,
+          vapidSubject: vapid.subject,
+          ttlSeconds: 300,
+          urgency: "high",
+        });
+
+        if (result.ok || result.expired) {
+          await this.state.storage.delete(key);
+        } else {
+          const nextAttempts = record.attempts + 1;
+          if (nextAttempts >= MAX_ALARM_ATTEMPTS) {
+            await this.state.storage.delete(key);
+          } else {
+            await this.state.storage.put(key, {
+              ...record,
+              attempts: nextAttempts,
+              endTimeMs: Date.now() + 15_000 * nextAttempts,
+            });
+          }
+        }
+      } catch {
+        const nextAttempts = record.attempts + 1;
+        if (nextAttempts >= MAX_ALARM_ATTEMPTS) {
+          await this.state.storage.delete(key);
+        } else {
+          await this.state.storage.put(key, {
+            ...record,
+            attempts: nextAttempts,
+            endTimeMs: Date.now() + 15_000 * nextAttempts,
+          });
+        }
+      }
+    }
+
+    await this.syncNextAlarm();
+  }
+}

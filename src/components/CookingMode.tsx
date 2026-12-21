@@ -16,7 +16,7 @@ import {
 import { Ingredient, MeasurementSystem, Recipe } from "../types";
 import { parseInstructionChapters, parseIngredientGroups } from "../lib/recipeComponents";
 import { ComputedSchedule, formatClockTime, formatDurationShort } from "../lib/stepScheduler";
-import { extractTimeInSeconds, playTimerChime, primeTimerChime } from "../lib/stepTimer";
+import { extractTimeInSeconds } from "../lib/stepTimer";
 import {
   formatIngredientMeasurement,
   getCleanIngredientDisplayName,
@@ -32,9 +32,12 @@ import RollingNumber from "./RollingNumber";
 import StepTimerPill from "./StepTimerPill";
 import UnitSystemToggle from "./UnitSystemToggle";
 import { useBodyScrollLock } from "../hooks/useBodyScrollLock";
+import { useStepTimer } from "../hooks/useStepTimer";
+import { useWakeLock } from "../hooks/useWakeLock";
 
 interface CookingModeProps {
   recipe: Recipe;
+  recipePath?: string;
   servings: number;
   isOpen: boolean;
   unitSystem?: MeasurementSystem;
@@ -49,6 +52,7 @@ interface CookingModeProps {
 
 export default function CookingMode({
   recipe,
+  recipePath,
   servings,
   isOpen,
   unitSystem: controlledUnitSystem,
@@ -227,69 +231,29 @@ export default function CookingMode({
     parsedIngredients.groupTitleByIndex,
   ]);
 
+  useWakeLock(isOpen);
+
+  const cookDeepLinkPath = recipePath
+    ? `${recipePath.replace(/\/+$/, "")}/cook`
+    : undefined;
+
   const initialTime = extractTimeInSeconds(currentInstruction);
-  const [timeLeft, setTimeLeft] = useState<number>(initialTime || 0);
-  const [timerState, setTimerState] = useState<"idle" | "running" | "paused">("idle");
-  const timerRef = useRef<NodeJS.Timeout | null>(null);
-
-  useEffect(() => {
-    if (timerRef.current) clearInterval(timerRef.current);
-    const newInitial = extractTimeInSeconds(currentInstruction);
-    setTimeLeft(newInitial || 0);
-    setTimerState("idle");
-  }, [currentStep, currentInstruction]);
-
-  useEffect(() => {
-    if (timerState !== "running") {
-      if (timerRef.current) {
-        clearInterval(timerRef.current);
-        timerRef.current = null;
-      }
-      return;
-    }
-
-    timerRef.current = setInterval(() => {
-      setTimeLeft((prev) => {
-        if (prev <= 1) {
-          if (timerRef.current) {
-            clearInterval(timerRef.current);
-            timerRef.current = null;
-          }
-          setTimerState("idle");
-          playTimerChime();
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-
-    return () => {
-      if (timerRef.current) {
-        clearInterval(timerRef.current);
-        timerRef.current = null;
-      }
-    };
-  }, [timerState]);
-
-  const handleTimerStart = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    primeTimerChime();
-    if (timeLeft === 0 && initialTime) {
-      setTimeLeft(initialTime);
-    }
-    setTimerState("running");
-  };
-
-  const handleTimerPause = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    setTimerState("paused");
-  };
-
-  const handleTimerReset = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    setTimerState("idle");
-    setTimeLeft(initialTime || 0);
-  };
+  const {
+    timeLeft,
+    timerState,
+    notificationSupport,
+    onStart: handleTimerStart,
+    onPause: handleTimerPause,
+    onReset: handleTimerReset,
+  } = useStepTimer({
+    recipeId: recipe.id,
+    recipeTitle: recipe.title,
+    recipePath: cookDeepLinkPath,
+    stepIdx: currentStep,
+    stepNumber: currentStep + 1,
+    stepText: currentInstruction,
+    initialTime,
+  });
 
   const handlePrev = () => {
     if (isFinished) {
@@ -710,7 +674,7 @@ export default function CookingMode({
 
                 {/* Built-in Step Timer Pill (synced Option A Apple Fluid animation) */}
                 {initialTime !== null && (
-                  <div className="pt-1 sm:pt-2 w-full">
+                  <div className="pt-1 sm:pt-2 w-full space-y-1.5">
                     <StepTimerPill
                       initialTime={initialTime}
                       timeLeft={timeLeft}
@@ -720,6 +684,11 @@ export default function CookingMode({
                       onPause={handleTimerPause}
                       onReset={handleTimerReset}
                     />
+                    {timerState === "running" && notificationSupport === "ios-needs-install" && (
+                      <p className="text-xs text-muted-foreground text-center px-2">
+                        Add Cookbook to your Home Screen to get alerts when your phone is locked.
+                      </p>
+                    )}
                   </div>
                 )}
               </motion.div>
