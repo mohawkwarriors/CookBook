@@ -261,6 +261,7 @@ export default {
             const cachedHit: Response | undefined = await edgeCache.match(edgeCacheKey);
             if (cachedHit) {
               const hitHeaders = new Headers(cachedHit.headers);
+              hitHeaders.set("Cache-Control", "no-store");
               hitHeaders.set("X-Search-Cache", "HIT");
               return new Response(cachedHit.body, {
                 status: cachedHit.status,
@@ -625,6 +626,24 @@ export class TimerAlarmDO {
         continue;
       }
 
+      const persistAlarmOutcome = async (shouldDelete: boolean, nextAttempts: number) => {
+        // Re-check stored revision before mutating storage: a concurrent /schedule request
+        // during the async push fetch could have replaced this key with a newer timer revision.
+        const current = await this.state.storage.get<StoredAlarmRecord>(key);
+        if (!current || current.revision !== record.revision) {
+          return;
+        }
+        if (shouldDelete) {
+          await this.state.storage.delete(key);
+        } else {
+          await this.state.storage.put(key, {
+            ...current,
+            attempts: nextAttempts,
+            endTimeMs: Date.now() + 15_000 * nextAttempts,
+          });
+        }
+      };
+
       try {
         const result = await sendWebPushNotification({
           subscription: record.subscription,
@@ -637,30 +656,14 @@ export class TimerAlarmDO {
         });
 
         if (result.ok || result.expired) {
-          await this.state.storage.delete(key);
+          await persistAlarmOutcome(true, record.attempts);
         } else {
           const nextAttempts = record.attempts + 1;
-          if (nextAttempts >= MAX_ALARM_ATTEMPTS) {
-            await this.state.storage.delete(key);
-          } else {
-            await this.state.storage.put(key, {
-              ...record,
-              attempts: nextAttempts,
-              endTimeMs: Date.now() + 15_000 * nextAttempts,
-            });
-          }
+          await persistAlarmOutcome(nextAttempts >= MAX_ALARM_ATTEMPTS, nextAttempts);
         }
       } catch {
         const nextAttempts = record.attempts + 1;
-        if (nextAttempts >= MAX_ALARM_ATTEMPTS) {
-          await this.state.storage.delete(key);
-        } else {
-          await this.state.storage.put(key, {
-            ...record,
-            attempts: nextAttempts,
-            endTimeMs: Date.now() + 15_000 * nextAttempts,
-          });
-        }
+        await persistAlarmOutcome(nextAttempts >= MAX_ALARM_ATTEMPTS, nextAttempts);
       }
     }
 

@@ -1,5 +1,5 @@
-import React, { useId } from "react";
-import { motion, AnimatePresence, useReducedMotion } from "motion/react";
+import React, { memo, useId } from "react";
+import { m, useReducedMotion } from "motion/react";
 import { Check, ChevronDown } from "lucide-react";
 import type { Ingredient } from "../types";
 import { IngredientGroup } from "../lib/recipeComponents";
@@ -18,7 +18,7 @@ interface IngredientGroupCardsProps {
   compact?: boolean;
 }
 
-export default function IngredientGroupCards({
+const IngredientGroupCards = memo(function IngredientGroupCards({
   groups,
   completedIngredients,
   collapsedGroups,
@@ -59,7 +59,7 @@ export default function IngredientGroupCards({
               aria-expanded={!isCollapsed}
               aria-controls={panelId}
               onClick={() => onToggleGroupCollapsed(group.id)}
-              className="w-full px-3.5 py-2.5 bg-secondary/55 hover:bg-secondary/85 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-[-2px]"
+              className="w-full min-h-11 lg:min-h-0 px-3.5 py-2.5 bg-secondary/55 hover:bg-secondary/85 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-[-2px]"
             >
               <span
                 className={`text-sm font-semibold tracking-tight transition-colors duration-200 ${
@@ -91,93 +91,89 @@ export default function IngredientGroupCards({
                   )}
                 </span>
                 <ChevronDown
-                  className={`w-4 h-4 text-muted-foreground transition-transform duration-250 print:hidden ${
+                  className={`w-4 h-4 text-muted-foreground transition-transform duration-200 print:hidden ${
                     isCollapsed ? "-rotate-90" : ""
                   }`}
                 />
               </span>
             </button>
 
-            {/* Collapsible Ingredient Rows */}
-            <AnimatePresence initial={false}>
-              {!isCollapsed && (
-                <motion.div
-                  id={panelId}
-                  initial={{ height: 0, opacity: 0 }}
-                  animate={{ height: "auto", opacity: 1 }}
-                  exit={{ height: 0, opacity: 0 }}
-                  transition={
-                    prefersReducedMotion
-                      ? REDUCED_MOTION_TRANSITION
-                      : { duration: 0.24, ease: APPLE_EASE }
-                  }
-                  className="overflow-hidden border-t border-border/70 bg-card/40 print:!h-auto print:!opacity-100"
-                >
-                  <ul className="divide-y divide-border/60">
-                    {group.items.map((item) => {
-                      const isCompleted = completedIngredients.has(item.originalIdx);
-                      const label = formatDisplayName
-                        ? formatDisplayName(item.displayName, item.ingredient)
-                        : item.displayName;
-                      const qtyText = formatIngredientQty
-                        ? formatIngredientQty(item.ingredient)
-                        : [formatAmount(item.ingredient.amount), item.ingredient.unit]
-                            .filter(Boolean)
-                            .join(" ");
+            {/* Collapsible Ingredient Rows (CSS grid-template-rows for smooth non-janky accordion + print visibility) */}
+            <div
+              id={panelId}
+              inert={isCollapsed}
+              className={`grid transition-[grid-template-rows,opacity] duration-200 ease-out print:!grid-rows-[1fr] print:!opacity-100 print:block ${
+                isCollapsed
+                  ? "grid-rows-[0fr] opacity-0"
+                  : "grid-rows-[1fr] opacity-100 border-t border-border/70"
+              }`}
+            >
+              <div className="overflow-hidden bg-card/40 print:overflow-visible">
+                <ul className="divide-y divide-border/60">
+                  {group.items.map((item) => {
+                    const isCompleted = completedIngredients.has(item.originalIdx);
+                    const label = formatDisplayName
+                      ? formatDisplayName(item.displayName, item.ingredient)
+                      : item.displayName;
+                    const qtyText = formatIngredientQty
+                      ? formatIngredientQty(item.ingredient)
+                      : [formatAmount(item.ingredient.amount), item.ingredient.unit]
+                          .filter(Boolean)
+                          .join(" ");
 
-                      return (
-                        <li key={item.originalIdx}>
-                          <button
-                            type="button"
-                            aria-pressed={isCompleted}
-                            onClick={() => onToggleIngredient(item.originalIdx)}
-                            className={`w-full flex items-start justify-between gap-3 ${
-                              compact ? "px-3.5 py-3 sm:py-2.5" : "px-3.5 py-3 sm:py-2.5"
-                            } text-left group hover:bg-secondary/45 active:scale-[0.995] transition-all duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-[-2px]`}
-                          >
-                            <span className="flex items-start gap-3 min-w-0 flex-1">
-                              <AnimatedCheckCircle checked={isCompleted} />
-                              <span
-                                className={`text-[15px] sm:text-sm leading-snug break-words transition-all duration-300 ${
-                                  isCompleted
-                                    ? "line-through text-muted-foreground opacity-70"
-                                    : "text-foreground opacity-100"
-                                }`}
-                              >
-                                {label}
-                              </span>
+                    return (
+                      <li key={item.originalIdx}>
+                        <button
+                          type="button"
+                          aria-pressed={isCompleted}
+                          onClick={() => onToggleIngredient(item.originalIdx)}
+                          className="w-full min-h-11 lg:min-h-0 flex items-start justify-between gap-3 px-3.5 py-3 sm:py-2.5 text-left group hover:bg-secondary/45 active:scale-[0.995] transition-all duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-[-2px]"
+                        >
+                          <span className="flex items-start gap-3 min-w-0 flex-1">
+                            <AnimatedCheckCircle checked={isCompleted} />
+                            <span
+                              className={`text-[15px] sm:text-sm leading-snug break-words transition-all duration-300 ${
+                                isCompleted
+                                  ? "line-through text-muted-foreground opacity-70"
+                                  : "text-foreground opacity-100"
+                              }`}
+                            >
+                              {label}
                             </span>
+                          </span>
 
-                            {qtyText && (
-                              <motion.span
-                                key={qtyText}
-                                initial={prefersReducedMotion ? false : { opacity: 0.45, y: -3 }}
-                                animate={{ opacity: isCompleted ? 0.55 : 1, y: 0 }}
-                                transition={
-                                  prefersReducedMotion
-                                    ? REDUCED_MOTION_TRANSITION
-                                    : { duration: 0.22, ease: APPLE_EASE }
-                                }
-                                className={`font-mono text-sm leading-snug mt-[1px] font-semibold tabular-nums text-right whitespace-nowrap shrink-0 transition-colors duration-200 ${
-                                  isCompleted
-                                    ? "text-muted-foreground"
-                                    : "text-foreground/85"
-                                }`}
-                              >
-                                {qtyText}
-                              </motion.span>
-                            )}
-                          </button>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                </motion.div>
-              )}
-            </AnimatePresence>
+                          {qtyText && (
+                            <m.span
+                              key={qtyText}
+                              initial={prefersReducedMotion ? false : { opacity: 0.45, y: -3 }}
+                              animate={{ opacity: isCompleted ? 0.55 : 1, y: 0 }}
+                              transition={
+                                prefersReducedMotion
+                                  ? REDUCED_MOTION_TRANSITION
+                                  : { duration: 0.22, ease: APPLE_EASE }
+                              }
+                              className={`font-mono text-sm leading-snug mt-[1px] font-semibold tabular-nums text-right whitespace-nowrap shrink-0 transition-colors duration-200 ${
+                                isCompleted
+                                  ? "text-muted-foreground"
+                                  : "text-foreground/85"
+                              }`}
+                            >
+                              {qtyText}
+                            </m.span>
+                          )}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            </div>
           </section>
         );
       })}
     </div>
   );
-}
+});
+
+export default IngredientGroupCards;
+

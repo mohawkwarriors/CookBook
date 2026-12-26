@@ -7,7 +7,7 @@ import {
 } from "./webPush";
 
 export const MIN_TIMER_REMAINING_MS = 1_000;
-export const MAX_TIMER_REMAINING_MS = 48 * 60 * 60 * 1000; // 48 hours
+export const MAX_TIMER_REMAINING_MS = 7 * 24 * 60 * 60 * 1000; // 7 days (supports multi-day cold ferments)
 export const MAX_TIMERS_PER_DEVICE = 20;
 
 export interface ValidatedScheduleRequest {

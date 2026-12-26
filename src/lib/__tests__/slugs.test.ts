@@ -1,6 +1,8 @@
 import { describe, it, expect } from "vitest";
 import {
   slugifyTitle,
+  buildRecipeSlugMap,
+  buildCollectionSlugMap,
   getRecipeSlug,
   generateUniqueSlug,
   findRecipeBySlugOrId,
@@ -104,6 +106,28 @@ describe("findRecipeBySlugOrId", () => {
     expect(findRecipeBySlugOrId(recipes, "butter-chicken-2")?.recipe.id).toBe("doc-3");
   });
 
+  it("never collides when duplicate legacy titles intersect a stored numbered slug", () => {
+    const mixed: Recipe[] = [
+      makeRecipe({ id: "a", title: "Pasta" }),
+      makeRecipe({ id: "b", title: "Pasta" }),
+      makeRecipe({ id: "c", title: "Pasta" }),
+      makeRecipe({ id: "d", title: "Other", slug: "pasta-2" }),
+    ];
+    const map = buildRecipeSlugMap(mixed);
+    expect(map.get("a")).toBe("pasta");
+    expect(map.get("b")).toBe("pasta-3");
+    expect(map.get("c")).toBe("pasta-4");
+    expect(map.get("d")).toBe("pasta-2");
+
+    expect(mixed.map((r) => getRecipeSlug(r, mixed))).toEqual([
+      "pasta",
+      "pasta-3",
+      "pasta-4",
+      "pasta-2",
+    ]);
+    expect(findRecipeBySlugOrId(mixed, "pasta-4")?.recipe.id).toBe("c");
+  });
+
   it("returns null for unknown slugs", () => {
     expect(findRecipeBySlugOrId(recipes, "does-not-exist")).toBeNull();
   });
@@ -120,5 +144,17 @@ describe("collection slugs", () => {
     expect(findCollectionBySlugOrId(cols, "weeknight-dinners")?.id).toBe("c1");
     expect(findCollectionBySlugOrId(cols, "BREADS")?.id).toBe("c2");
     expect(findCollectionBySlugOrId(cols, "c1")?.id).toBe("c1");
+  });
+
+  it("avoids stored slug collisions in buildCollectionSlugMap and getCollectionSlug", () => {
+    const colliding: RecipeCollection[] = [
+      { id: "c1", slug: "dinner", name: "Dinner", recipeIds: [], createdAt: "2026-01-01" },
+      { id: "c2", name: "Dinner", recipeIds: [], createdAt: "2026-01-02" },
+    ];
+    const colMap = buildCollectionSlugMap(colliding);
+    expect(colMap.get("c1")).toBe("dinner");
+    expect(colMap.get("c2")).toBe("dinner-2");
+    expect(getCollectionSlug(colliding[1], colliding)).toBe("dinner-2");
+    expect(findCollectionBySlugOrId(colliding, "dinner-2")?.id).toBe("c2");
   });
 });

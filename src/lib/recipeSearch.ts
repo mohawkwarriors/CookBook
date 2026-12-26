@@ -42,9 +42,22 @@ export function normalizeTokenText(text: string): string {
     .trim();
 }
 
+const IRREGULAR_VES_STEMS: Record<string, string> = {
+  leaves: "leaf",
+  loaves: "loaf",
+  halves: "half",
+  calves: "calf",
+  sheaves: "sheaf",
+  knives: "knife",
+  wives: "wife",
+  shelves: "shelf",
+  wolves: "wolf",
+};
+
 function stemNormalizedToken(token: string): string {
   if (token.length <= 3) return token;
   if (PROTECTED_SINGULARS.has(token)) return token;
+  if (token in IRREGULAR_VES_STEMS) return IRREGULAR_VES_STEMS[token];
   if (/(?:ss|us|is)$/i.test(token)) return token;
 
   if (/(?:cookie|brownie|smoothie|veggie|calorie|calzone|pie)s$/i.test(token)) {
@@ -55,9 +68,6 @@ function stemNormalizedToken(token: string): string {
   }
   if (/[bcdfghjklmnpqrstvwxyz]oes$/i.test(token) && token.length >= 5) {
     return token.slice(0, -2);
-  }
-  if (/ves$/i.test(token) && token.length >= 5) {
-    return `${token.slice(0, -3)}f`;
   }
   if (/(?:sh|ch|x|z)es$/i.test(token) && token.length >= 5) {
     return token.slice(0, -2);
@@ -70,7 +80,8 @@ function stemNormalizedToken(token: string): string {
 
 /**
  * Lightweight culinary plural/singular stemmer that preserves words naturally
- * ending in -ss, -us, -is (e.g. hummus, couscous, asparagus, lemongrass).
+ * ending in -ss, -us, -is (e.g. hummus, couscous, asparagus, lemongrass) and
+ * avoids mangling -ves words like olives, cloves, and chives.
  */
 export function stemCulinaryToken(rawToken: string): string {
   const token = normalizeTokenText(rawToken).split(" ")[0] || "";
@@ -151,6 +162,18 @@ function collectWordsAndStems(alreadyNormalizedText: string): {
   return { words, stems, longWords };
 }
 
+function hasWordOrPrefixMatch(
+  words: Set<string>,
+  stems: Set<string>,
+  paddedNorm: string,
+  token: string,
+  stem: string,
+  spacedToken: string
+): boolean {
+  if (words.has(token) || stems.has(stem)) return true;
+  return token.length >= 2 && paddedNorm.includes(spacedToken);
+}
+
 /**
  * Builds a precomputed search haystack per Recipe keyed by object reference.
  * Keying by Recipe identity guarantees zero collisions even for unsaved/generated recipes without an id.
@@ -173,6 +196,14 @@ export function buildRecipeSearchIndex(recipes: Recipe[]): Map<Recipe, string> {
         }
         if (ing && typeof ing.group === "string" && ing.group) {
           parts.push(ing.group);
+        }
+      }
+    }
+
+    if (Array.isArray(recipe.instructions)) {
+      for (const step of recipe.instructions) {
+        if (typeof step === "string" && step) {
+          parts.push(step);
         }
       }
     }
@@ -214,7 +245,10 @@ export function matchesSearchQuery(haystack: string, rawQuery: string): boolean 
       ? token.replace(APOSTROPHE_RE, "").replace(PUNCT_TO_SPACE_RE, " ").trim()
       : token;
     if (!cleanToken) continue;
-    if (punctuationFoldedHaystack !== haystack && punctuationFoldedHaystack.includes(cleanToken)) {
+    if (
+      (punctuationFoldedHaystack !== haystack || cleanToken !== token) &&
+      punctuationFoldedHaystack.includes(cleanToken)
+    ) {
       continue;
     }
 
@@ -262,17 +296,25 @@ export function matchesSearchQuery(haystack: string, rawQuery: string): boolean 
 
 export interface WeightedRecipeSearchEntry {
   titleNorm: string;
+  titlePadded: string;
   titleWords: Set<string>;
   titleStems: Set<string>;
   metaNorm: string;
+  metaPadded: string;
   metaWords: Set<string>;
   metaStems: Set<string>;
   ingredientNorm: string;
+  ingredientPadded: string;
   ingredientWords: Set<string>;
   ingredientStems: Set<string>;
   bodyNorm: string;
+  bodyPadded: string;
   bodyWords: Set<string>;
   bodyStems: Set<string>;
+  stepsNorm: string;
+  stepsPadded: string;
+  stepsWords: Set<string>;
+  stepsStems: Set<string>;
   allRaw: string;
   salientLongTokens: string[];
 }
@@ -303,11 +345,16 @@ export function buildWeightedRecipeSearchIndex(
     const bodyNorm = normalizeTokenText(
       [recipe.description || "", recipe.notes || ""].filter(Boolean).join(" ")
     );
+    const stepParts: string[] = Array.isArray(recipe.instructions)
+      ? recipe.instructions.filter((s): s is string => typeof s === "string" && s.length > 0)
+      : [];
+    const stepsNorm = normalizeTokenText(stepParts.join(" "));
 
     const titleData = collectWordsAndStems(titleNorm);
     const metaData = collectWordsAndStems(metaNorm);
     const ingData = collectWordsAndStems(ingredientNorm);
     const bodyData = collectWordsAndStems(bodyNorm);
+    const stepsData = collectWordsAndStems(stepsNorm);
 
     const salientSet = new Set<string>();
     const salientLongTokens: string[] = [];
@@ -326,6 +373,7 @@ export function buildWeightedRecipeSearchIndex(
         recipe.mealType || "",
         recipe.notes || "",
         ...ingParts,
+        ...stepParts,
       ]
         .filter(Boolean)
         .join(" ")
@@ -333,17 +381,25 @@ export function buildWeightedRecipeSearchIndex(
 
     index.set(recipe, {
       titleNorm,
+      titlePadded: titleNorm ? ` ${titleNorm} ` : "",
       titleWords: titleData.words,
       titleStems: titleData.stems,
       metaNorm,
+      metaPadded: metaNorm ? ` ${metaNorm} ` : "",
       metaWords: metaData.words,
       metaStems: metaData.stems,
       ingredientNorm,
+      ingredientPadded: ingredientNorm ? ` ${ingredientNorm} ` : "",
       ingredientWords: ingData.words,
       ingredientStems: ingData.stems,
       bodyNorm,
+      bodyPadded: bodyNorm ? ` ${bodyNorm} ` : "",
       bodyWords: bodyData.words,
       bodyStems: bodyData.stems,
+      stepsNorm,
+      stepsPadded: stepsNorm ? ` ${stepsNorm} ` : "",
+      stepsWords: stepsData.words,
+      stepsStems: stepsData.stems,
       allRaw,
       salientLongTokens,
     });
@@ -352,59 +408,117 @@ export function buildWeightedRecipeSearchIndex(
   return index;
 }
 
+interface ParsedWeightedQuery {
+  raw: string;
+  cleanQuery: string;
+  spacedPhrase: string;
+  tokens: Array<{ token: string; stem: string; spacedToken: string }>;
+}
+
+let cachedWeightedQuery: ParsedWeightedQuery | null = null;
+
+function getParsedWeightedQuery(rawQuery: string): ParsedWeightedQuery {
+  if (cachedWeightedQuery && cachedWeightedQuery.raw === rawQuery) {
+    return cachedWeightedQuery;
+  }
+  const cleanQuery = normalizeTokenText(rawQuery);
+  const rawTokens = cleanQuery ? cleanQuery.split(/\s+/).filter(Boolean) : [];
+  const parsed: ParsedWeightedQuery = {
+    raw: rawQuery,
+    cleanQuery,
+    spacedPhrase: cleanQuery ? ` ${cleanQuery}` : "",
+    tokens: rawTokens.map((token) => ({
+      token,
+      stem: stemNormalizedToken(token),
+      spacedToken: ` ${token}`,
+    })),
+  };
+  cachedWeightedQuery = parsed;
+  return parsed;
+}
+
 /**
  * Scores a recipe against a search query. Returns 0 if any query token fails to match,
- * otherwise returns a positive relevance score prioritizing title > metadata > ingredients > notes/body.
+ * otherwise returns a positive relevance score prioritizing
+ * title > metadata > ingredients > notes/body > instructions.
  */
 export function scoreRecipeSearchMatch(
   entry: WeightedRecipeSearchEntry,
   rawQuery: string
 ): number {
-  const cleanQuery = normalizeTokenText(rawQuery);
-  if (!cleanQuery) return 1;
-
-  const tokens = cleanQuery.split(/\s+/).filter(Boolean);
-  if (tokens.length === 0) return 1;
+  const { cleanQuery, spacedPhrase, tokens } = getParsedWeightedQuery(rawQuery);
+  if (!cleanQuery || tokens.length === 0) return 1;
 
   let score = 0;
 
-  // Phrase bonus for title
+  // Phrase bonus for title (word-boundary safe via precomputed padded string)
   if (entry.titleNorm === cleanQuery) {
     score += 120;
   } else if (entry.titleNorm.startsWith(cleanQuery)) {
     score += 90;
-  } else if (entry.titleNorm.includes(cleanQuery)) {
+  } else if (entry.titlePadded.includes(spacedPhrase)) {
     score += 70;
   }
 
-  for (const token of tokens) {
-    const stem = stemNormalizedToken(token);
+  for (let i = 0; i < tokens.length; i++) {
+    const { token, stem, spacedToken } = tokens[i];
     let tokenScore = 0;
 
     if (
-      entry.titleWords.has(token) ||
-      entry.titleStems.has(stem) ||
-      entry.titleNorm.includes(token)
+      hasWordOrPrefixMatch(
+        entry.titleWords,
+        entry.titleStems,
+        entry.titlePadded,
+        token,
+        stem,
+        spacedToken
+      )
     ) {
       tokenScore = 60;
     } else if (
-      entry.metaWords.has(token) ||
-      entry.metaStems.has(stem) ||
-      entry.metaNorm.includes(token)
+      hasWordOrPrefixMatch(
+        entry.metaWords,
+        entry.metaStems,
+        entry.metaPadded,
+        token,
+        stem,
+        spacedToken
+      )
     ) {
       tokenScore = 40;
     } else if (
-      entry.ingredientWords.has(token) ||
-      entry.ingredientStems.has(stem) ||
-      entry.ingredientNorm.includes(token)
+      hasWordOrPrefixMatch(
+        entry.ingredientWords,
+        entry.ingredientStems,
+        entry.ingredientPadded,
+        token,
+        stem,
+        spacedToken
+      )
     ) {
       tokenScore = 35;
     } else if (
-      entry.bodyWords.has(token) ||
-      entry.bodyStems.has(stem) ||
-      entry.bodyNorm.includes(token)
+      hasWordOrPrefixMatch(
+        entry.bodyWords,
+        entry.bodyStems,
+        entry.bodyPadded,
+        token,
+        stem,
+        spacedToken
+      )
     ) {
       tokenScore = 15;
+    } else if (
+      hasWordOrPrefixMatch(
+        entry.stepsWords,
+        entry.stepsStems,
+        entry.stepsPadded,
+        token,
+        stem,
+        spacedToken
+      )
+    ) {
+      tokenScore = 12;
     } else if (token.length >= 5) {
       for (const salient of entry.salientLongTokens) {
         if (

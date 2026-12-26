@@ -1,9 +1,10 @@
 import express from "express";
 import path from "path";
+import dns from "dns/promises";
 import dotenv from "dotenv";
 import { createServer as createViteServer } from "vite";
 import { cleanDishQuery, searchEditorialFoodImages } from "./src/lib/editorialImageSearch";
-import { parseRecipeFromUrl } from "./src/lib/recipeUrlParser";
+import { isBlockedHost, parseRecipeFromUrl } from "./src/lib/recipeUrlParser";
 import {
   convertIngredientsWithGemini,
   fetchRecipeDetails,
@@ -24,6 +25,94 @@ dotenv.config();
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 
+/**
+ * Resolves DNS records for a target hostname and blocks any domain resolving to
+ * loopback, private RFC1918/ULA, link-local, or cloud metadata IPs (prevents DNS rebinding SSRF).
+ */
+async function validateResolvedHostDns(
+  hostname: string
+): Promise<{ ok: boolean; error?: string }> {
+  const cleanHost = hostname.trim().replace(/^\[|\]$/g, "");
+  if (!cleanHost || isBlockedHost(cleanHost)) {
+    return { ok: false, error: "Private or local network URLs cannot be imported." };
+  }
+
+  try {
+    const records = await dns.lookup(cleanHost, { all: true, verbatim: true });
+    if (!records || records.length === 0) {
+      return { ok: false, error: "Could not resolve that website address." };
+    }
+    for (const rec of records) {
+      if (isBlockedHost(rec.address)) {
+        return { ok: false, error: "Private or local network URLs cannot be imported." };
+      }
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false, error: "Could not resolve that website address." };
+  }
+}
+
+// Lightweight sliding-window in-memory rate limiter for /api/* routes
+const RATE_LIMIT_WINDOW_MS = 60_000;
+const HEAVY_API_ROUTES = new Set([
+  "/api/parse-url",
+  "/api/generate-recipe",
+  "/api/search-top-recipes",
+  "/api/fetch-recipe-details",
+  "/api/convert-ingredients",
+]);
+const rateLimitBuckets = new Map<string, { count: number; resetAt: number }>();
+
+function apiRateLimitMiddleware(
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction
+): void {
+  if (req.method === "OPTIONS" || !req.path.startsWith("/api/")) {
+    next();
+    return;
+  }
+
+  const now = Date.now();
+  const isHeavy = HEAVY_API_ROUTES.has(req.path);
+  const maxRequests = isHeavy ? 25 : 80;
+  const ip =
+    (typeof req.headers["x-forwarded-for"] === "string"
+      ? req.headers["x-forwarded-for"].split(",")[0].trim()
+      : "") ||
+    req.socket?.remoteAddress ||
+    "unknown";
+  const key = `${ip}:${isHeavy ? "heavy" : "general"}`;
+
+  // Bound memory if many distinct IPs hit the server
+  if (rateLimitBuckets.size > 5_000) {
+    for (const [k, v] of rateLimitBuckets.entries()) {
+      if (v.resetAt <= now) rateLimitBuckets.delete(k);
+    }
+  }
+
+  const entry = rateLimitBuckets.get(key);
+  if (!entry || entry.resetAt <= now) {
+    rateLimitBuckets.set(key, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
+    next();
+    return;
+  }
+
+  if (entry.count >= maxRequests) {
+    const retryAfterSec = Math.max(1, Math.ceil((entry.resetAt - now) / 1000));
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Retry-After", String(retryAfterSec));
+    res.status(429).json({
+      error: "Too many requests. Please wait a moment and try again.",
+    });
+    return;
+  }
+
+  entry.count += 1;
+  next();
+}
+
 function buildServerTimingHeader(timings?: {
   web?: number;
   gemini?: number;
@@ -42,6 +131,7 @@ function buildServerTimingHeader(timings?: {
 }
 
 app.use(express.json());
+app.use(apiRateLimitMiddleware);
 app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
   if (err && err.type === "entity.parse.failed" && req.path.startsWith("/api/")) {
     res.setHeader("Cache-Control", "no-store");
@@ -67,6 +157,7 @@ app.post("/api/parse-url", async (req, res) => {
       url: rawUrl,
       geminiApiKey: process.env.GEMINI_API_KEY,
       geminiModel: process.env.GEMINI_MODEL,
+      validateResolvedHost: validateResolvedHostDns,
     });
 
     if (!result.ok) {
@@ -433,13 +524,30 @@ async function configureServer() {
     });
   } else {
     const distPath = path.join(process.cwd(), "dist");
-    app.use(express.static(distPath));
+    app.use(
+      express.static(distPath, {
+        setHeaders(res, filePath) {
+          const normalized = filePath.replace(/\\/g, "/");
+          if (normalized.includes("/assets/")) {
+            res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+          } else if (
+            normalized.endsWith("/index.html") ||
+            normalized.endsWith("/sw.js") ||
+            normalized.endsWith("/registerSW.js") ||
+            normalized.endsWith("/manifest.webmanifest")
+          ) {
+            res.setHeader("Cache-Control", "no-cache");
+          }
+        },
+      })
+    );
     app.get("*", (req, res) => {
       if (req.path.startsWith("/api/")) {
         res.setHeader("Cache-Control", "no-store");
         res.status(404).json({ error: "API route not found." });
         return;
       }
+      res.setHeader("Cache-Control", "no-cache");
       res.sendFile(path.join(distPath, "index.html"));
     });
   }

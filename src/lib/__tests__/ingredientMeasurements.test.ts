@@ -375,5 +375,95 @@ describe("ingredientMeasurements", () => {
         globalThis.fetch = originalFetch;
       }
     });
+
+    it("fixes uppercase T (tbsp), shadowed density rules, anchored parens, ml-in-Cups, snapped pluralization, scaling demotion, and non-positional previousIngredients", async () => {
+      const { lookupGramsPerCup, convertStepTemperatures, sanitizeIngredientForStorage } = await import(
+        "../ingredientMeasurements"
+      );
+      const { sanitizeIngredientForStorage: directSanitizer } = await import("../ingredientSanitizer");
+      expect(sanitizeIngredientForStorage).toBe(directSanitizer);
+
+      // Uppercase "T" = Tablespoon (~14g butter), lowercase "t" = teaspoon (~4.5g butter)
+      expect(computeIngredientMeasurements({ name: "Butter", amount: 1, unit: "T" }).gramAmount).toBe(14);
+      expect(computeIngredientMeasurements({ name: "Butter", amount: 1, unit: "t" }).gramAmount).toBe(4.5);
+
+      // Shadowed & missing culinary density rules
+      expect(lookupGramsPerCup("cream of tartar")).toEqual({ gramsPerCup: 153.6, confidence: "table" });
+      expect(lookupGramsPerCup("steel-cut oats")).toEqual({ gramsPerCup: 156, confidence: "table" });
+      expect(lookupGramsPerCup("graham cracker crumbs")).toEqual({ gramsPerCup: 100, confidence: "table" });
+      expect(lookupGramsPerCup("brown rice")).toEqual({ gramsPerCup: 195, confidence: "table" });
+      expect(lookupGramsPerCup("puffed rice")).toEqual({ gramsPerCup: 28, confidence: "table" });
+      expect(lookupGramsPerCup("butter lettuce")).toEqual({ gramsPerCup: 30, confidence: "table" });
+      expect(lookupGramsPerCup("sugar snap peas")).toEqual({ gramsPerCup: 98, confidence: "table" });
+      expect(lookupGramsPerCup("espresso powder")).toEqual({ gramsPerCup: 85, confidence: "table" });
+      expect(lookupGramsPerCup("Assam black tea")).toEqual({ gramsPerCup: 68, confidence: "table" });
+      expect(lookupGramsPerCup("milk powder")).toEqual({ gramsPerCup: 120, confidence: "table" });
+      expect(lookupGramsPerCup("oregano")).toEqual({ gramsPerCup: 48, confidence: "table" });
+      expect(lookupGramsPerCup("cumin")).toEqual({ gramsPerCup: 105, confidence: "table" });
+      expect(lookupGramsPerCup("lemon zest")).toEqual({ gramsPerCup: 96, confidence: "table" });
+      expect(lookupGramsPerCup("masa harina")).toEqual({ gramsPerCup: 114, confidence: "table" });
+
+      // Anchored paren extraction: never corrupts "(200g each)" or "(1 tbsp melted for brushing)"
+      expect(extractDualMeasurementFromName("Chicken Breasts (200g each)", "")).toEqual({
+        cleanedName: "Chicken Breasts (200g each)",
+      });
+      expect(extractDualMeasurementFromName("Butter (1 tbsp melted for brushing)", "g")).toEqual({
+        cleanedName: "Butter (1 tbsp melted for brushing)",
+      });
+      expect(extractDualMeasurementFromName("All-Purpose Flour (120-130g)", "cup")).toEqual({
+        cleanedName: "All-Purpose Flour",
+        gramAmount: 125,
+      });
+      expect(extractDualMeasurementFromName("Unsalted Butter (1 1/2 sticks; 170g)", "cup")).toEqual({
+        cleanedName: "Unsalted Butter",
+        gramAmount: 170,
+      });
+
+      // Metric ml converts cleanly in Cups mode even on volume-default recipes
+      expect(
+        formatIngredientMeasurement(
+          { name: "Water (Rice)", amount: 1500, unit: "ml", gramAmount: 1500, volumeAmount: 6.25, volumeUnit: "cups" },
+          "volume",
+          1,
+          "volume"
+        )
+      ).toBe("6 1/4 cups");
+
+      // Snapped pluralization & expanded culinary unit plurals
+      expect(formatIngredientMeasurement({ name: "Flour", amount: 0.667, unit: "cup" }, "volume", 1.5)).toBe("1 cup");
+      expect(formatIngredientMeasurement({ name: "Flour", amount: 1, unit: "cup" }, "volume", 25 / 24)).toBe("1 cup");
+      expect(formatIngredientMeasurement({ name: "Garlic", amount: 1, unit: "clove" }, "volume", 2)).toBe("2 cloves");
+      expect(formatIngredientMeasurement({ name: "Garlic", amount: 3, unit: "cloves" }, "volume", 1 / 3)).toBe("1 clove");
+      expect(formatIngredientMeasurement({ name: "Beans", amount: 1, unit: "can" }, "grams", 2)).toBe("2 cans");
+
+      // Small scaled US volume unit demotion
+      expect(formatIngredientMeasurement({ name: "Whole Milk", amount: 0.5, unit: "cup" }, "volume", 2 / 12)).not.toContain("1/16 cup");
+      expect(formatIngredientMeasurement({ name: "Vanilla", amount: 1, unit: "tbsp" }, "volume", 0.25)).toBe("3/4 tsp");
+
+      // Non-positional previousIngredients preserves prior density after deleting row 0
+      const prev: Ingredient[] = [
+        { name: "Mystery Spice A", amount: 1, unit: "tbsp", gramAmount: 8 },
+        { name: "Mystery Spice B", amount: 2, unit: "tbsp", gramAmount: 19 },
+      ];
+      const afterDelete = enrichIngredientsMeasurements(
+        [{ name: "Mystery Spice B", amount: 2, unit: "tbsp" }],
+        { previousIngredients: prev }
+      );
+      expect(afterDelete.ingredients[0].gramAmount).toBe(19);
+
+      // Step oven temperature conversion (°F <-> °C, dual-unit untouched)
+      expect(convertStepTemperatures("Bake at 350°F for 20 minutes.", "grams")).toBe(
+        "Bake at 175°C for 20 minutes."
+      );
+      expect(convertStepTemperatures("Bake at 350°F (175°C) for 20 minutes.", "grams")).toBe(
+        "Bake at 350°F (175°C) for 20 minutes."
+      );
+      expect(convertStepTemperatures("Roast at 200°C until golden.", "volume")).toBe(
+        "Roast at 390°F until golden."
+      );
+      expect(convertStepTemperatures("Cook chicken to 165°F internal.", "grams")).toBe(
+        "Cook chicken to 74°C internal."
+      );
+    });
   });
 });

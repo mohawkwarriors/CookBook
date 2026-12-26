@@ -134,7 +134,40 @@ function isGoodFoodImageUrl(url: string, title = ""): boolean {
   return true;
 }
 
-async function fetchWikimediaPhotos(query: string, limit = 8): Promise<StandInPhoto[]> {
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = 6_000
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const externalSignal = init.signal;
+  const onExternalAbort = () => controller.abort();
+
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      clearTimeout(timer);
+      controller.abort();
+    } else {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
+
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener("abort", onExternalAbort);
+    }
+  }
+}
+
+async function fetchWikimediaPhotos(
+  query: string,
+  limit = 8,
+  signal?: AbortSignal
+): Promise<StandInPhoto[]> {
   try {
     const params = new URLSearchParams({
       action: "query",
@@ -148,7 +181,11 @@ async function fetchWikimediaPhotos(query: string, limit = 8): Promise<StandInPh
       format: "json",
       origin: "*",
     });
-    const res = await fetch(`https://commons.wikimedia.org/w/api.php?${params.toString()}`);
+    const res = await fetchWithTimeout(
+      `https://commons.wikimedia.org/w/api.php?${params.toString()}`,
+      { signal },
+      5_000
+    );
     if (!res.ok) return [];
     const data = await res.json();
     const pages = data?.query?.pages ? Object.values(data.query.pages) : [];
@@ -169,7 +206,10 @@ async function fetchWikimediaPhotos(query: string, limit = 8): Promise<StandInPh
   }
 }
 
-async function fetchWikipediaPagePhotos(query: string): Promise<StandInPhoto[]> {
+async function fetchWikipediaPagePhotos(
+  query: string,
+  signal?: AbortSignal
+): Promise<StandInPhoto[]> {
   try {
     const params = new URLSearchParams({
       action: "query",
@@ -182,7 +222,11 @@ async function fetchWikipediaPagePhotos(query: string): Promise<StandInPhoto[]> 
       format: "json",
       origin: "*",
     });
-    const res = await fetch(`https://en.wikipedia.org/w/api.php?${params.toString()}`);
+    const res = await fetchWithTimeout(
+      `https://en.wikipedia.org/w/api.php?${params.toString()}`,
+      { signal },
+      5_000
+    );
     if (!res.ok) return [];
     const data = await res.json();
     const pages = data?.query?.pages ? Object.values(data.query.pages) : [];
@@ -201,11 +245,18 @@ async function fetchWikipediaPagePhotos(query: string): Promise<StandInPhoto[]> 
   }
 }
 
-async function fetchTheMealDBPhotos(query: string): Promise<StandInPhoto[]> {
+async function fetchTheMealDBPhotos(
+  query: string,
+  signal?: AbortSignal
+): Promise<StandInPhoto[]> {
   try {
     const clean = query.split(/[\s,&()]+/).filter((w) => w.length > 2).slice(-2).join(" ");
     if (!clean) return [];
-    const res = await fetch(`https://www.themealdb.com/api/json/v1/1/search.php?s=${encodeURIComponent(clean)}`);
+    const res = await fetchWithTimeout(
+      `https://www.themealdb.com/api/json/v1/1/search.php?s=${encodeURIComponent(clean)}`,
+      { signal },
+      5_000
+    );
     if (!res.ok) return [];
     const data = await res.json();
     if (!Array.isArray(data?.meals)) return [];
@@ -258,7 +309,7 @@ export async function searchStandInPhotosDetailed(
   title: string,
   cuisine?: string,
   maxResults = 10,
-  options?: { forceRefresh?: boolean }
+  options?: { forceRefresh?: boolean; signal?: AbortSignal }
 ): Promise<StandInSearchResult> {
   const trimmed = title.trim();
   if (!trimmed) return { photos: [], provider: "none" };
@@ -287,9 +338,14 @@ export async function searchStandInPhotosDetailed(
       params.set("_t", String(Date.now()));
     }
 
-    const res = await fetch(`/api/search-recipe-images?${params.toString()}`, {
-      cache: options?.forceRefresh ? "no-store" : "default",
-    });
+    const res = await fetchWithTimeout(
+      `/api/search-recipe-images?${params.toString()}`,
+      {
+        cache: options?.forceRefresh ? "no-store" : "default",
+        signal: options?.signal,
+      },
+      8_000
+    );
     const contentType = res.headers.get("content-type") || "";
 
     if (res.ok && contentType.includes("application/json")) {
@@ -321,7 +377,14 @@ export async function searchStandInPhotosDetailed(
       diagnostic = `API endpoint /api/search-recipe-images returned ${res.status} (${contentType.split(";")[0] || "non-JSON"})`;
     }
   } catch (err: any) {
+    if (options?.signal?.aborted) {
+      return { photos: [], provider: "none" };
+    }
     diagnostic = `Could not reach /api/search-recipe-images (${err?.message || "network error"})`;
+  }
+
+  if (options?.signal?.aborted) {
+    return { photos: [], provider: "none" };
   }
 
   if (diagnostic) {
@@ -331,11 +394,11 @@ export async function searchStandInPhotosDetailed(
   // 2. Direct browser fallback: Wikipedia food articles + TheMealDB + food-qualified Wikimedia Commons
   const queries = buildSearchQueries(trimmed, cuisine);
   for (const q of queries) {
-    if (collected.length >= maxResults) break;
+    if (collected.length >= maxResults || options?.signal?.aborted) break;
     const [wikiPages, mealdb, commons] = await Promise.all([
-      fetchWikipediaPagePhotos(`${q} food OR dish OR soup`),
-      collected.length < 2 ? fetchTheMealDBPhotos(q) : Promise.resolve([]),
-      fetchWikimediaPhotos(q, 8),
+      fetchWikipediaPagePhotos(`${q} food OR dish OR soup`, options?.signal),
+      collected.length < 2 ? fetchTheMealDBPhotos(q, options?.signal) : Promise.resolve([]),
+      fetchWikimediaPhotos(q, 8, options?.signal),
     ]);
     pushUnique(wikiPages);
     pushUnique(mealdb);

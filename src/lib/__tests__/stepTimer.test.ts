@@ -127,3 +127,37 @@ describe("hashStepText", () => {
     expect(hashStepText("Bake for 20 minutes")).not.toBe(hashStepText("Bake for 30 minutes"));
   });
 });
+
+describe("extractAllStepTimers & multi-clause / cross-unit regressions", () => {
+  it("never sums unrelated durations across separate clauses and extracts all phases", async () => {
+    const { extractAllStepTimers } = await import("../stepTimer");
+
+    const bakeAndCool = "Bake for 20 minutes, then cool for 1 hour before slicing.";
+    expect(extractTimeInSeconds(bakeAndCool)).toBe(1200);
+    expect(extractAllStepTimers(bakeAndCool)).toEqual([
+      { label: "Bake", seconds: 1200 },
+      { label: "Cool", seconds: 3600 },
+    ]);
+
+    const hummusStep1 =
+      "Combine the tahini and fresh lemon juice in a food processor and process for 1 minute. Scrape down the sides and bottom of the bowl, then process for 30 seconds more until whipped and creamy.";
+    expect(extractTimeInSeconds(hummusStep1)).toBe(60);
+    expect(extractAllStepTimers(hummusStep1).map((t) => t.seconds)).toEqual([60, 30]);
+
+    const biryaniStep =
+      "Seal the foil tray tightly with aluminum foil, bake at 450°F (230°C) for 40 minutes, then turn off the oven and leave the tray inside for 10 minutes to steam before serving.";
+    expect(extractAllStepTimers(biryaniStep).map((t) => t.seconds)).toEqual([2400, 600]);
+  });
+
+  it("handles cross-unit ranges, hyphenated fractions, word numbers, compact durations, days, and storage masking", () => {
+    expect(extractTimeInSeconds("Simmer for 45 minutes to 1 hour until tender.")).toBe(2700);
+    expect(extractTimeInSeconds("Process for 30 seconds to 1 minute until smooth.")).toBe(30);
+    expect(extractTimeInSeconds("Braise for 1-1/2 hours until tender.")).toBe(5400);
+    expect(extractTimeInSeconds("Let rise for an hour in a warm spot.")).toBe(3600);
+    expect(extractTimeInSeconds("Proof for half an hour.")).toBe(1800);
+    expect(extractTimeInSeconds("Cook for 1h 30m until tender.")).toBe(5400);
+    expect(extractTimeInSeconds("Allow a 10-minute rest before slicing.")).toBe(600);
+    expect(extractTimeInSeconds("Cold ferment in the refrigerator for 2 days.")).toBe(172800);
+    expect(extractTimeInSeconds("Will last up to 5 days in the fridge.")).toBeNull();
+  });
+});

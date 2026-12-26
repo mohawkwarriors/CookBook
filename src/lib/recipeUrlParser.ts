@@ -15,6 +15,8 @@ export interface ParseRecipeUrlOptions {
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
   maxRedirects?: number;
+  /** Optional host/DNS validator called before every network hop (e.g. Node dns.lookup SSRF guard) */
+  validateResolvedHost?: (hostname: string) => Promise<{ ok: boolean; error?: string }>;
 }
 
 function resolveFetch(customFetch?: typeof fetch): typeof fetch {
@@ -306,7 +308,7 @@ function isPrivateIpv4Octets(a: number, b: number, c: number, d: number): boolea
   return false;
 }
 
-function isBlockedHost(rawHostname: string): boolean {
+export function isBlockedHost(rawHostname: string): boolean {
   const host = rawHostname
     .trim()
     .toLowerCase()
@@ -369,18 +371,25 @@ function isBlockedHost(rawHostname: string): boolean {
       return true;
     }
 
-    // NAT64 well-known prefix 64:ff9b::/96 and 6to4 2002::/16
-    if (host.startsWith("64:ff9b:") || host.startsWith("2002:")) {
+    // NAT64 well-known/local prefixes (64:ff9b::/96, 64:ff9b:1::/48), 6to4 (2002::/16),
+    // and RFC 6666 discard-only prefix (100::/64)
+    if (
+      host.startsWith("64:ff9b:") ||
+      host.startsWith("2002:") ||
+      /^0*100:(?:0*:|:$)/.test(host)
+    ) {
       return true;
     }
 
-    // First 16-bit hextet checks: ULA fc00::/7, link-local fe80::/10, multicast ff00::/8
+    // First 16-bit hextet checks: ULA fc00::/7, link-local fe80::/10,
+    // deprecated site-local fec0::/10, multicast ff00::/8
     const firstHextet = host.split(":")[0];
     if (firstHextet) {
       const val = parseInt(firstHextet, 16);
       if (!Number.isNaN(val)) {
         if ((val & 0xfe00) === 0xfc00) return true; // fc00::/7
         if ((val & 0xffc0) === 0xfe80) return true; // fe80::/10
+        if ((val & 0xffc0) === 0xfec0) return true; // fec0::/10 (deprecated site-local)
         if ((val & 0xff00) === 0xff00) return true; // ff00::/8
       }
     }
@@ -574,11 +583,13 @@ function parseServings(value: unknown): { servings: number; yieldNote: string } 
     const cleaned = cleanText(raw);
     if (!cleaned) continue;
 
-    // Strip pan/baking dimensions like "9x13", "8 x 8 inch", "9×13" before parsing servings
-    const withoutDimensions = cleaned.replace(
-      /\b\d+(?:\.\d+)?\s*[x×]\s*\d+(?:\.\d+)?(?:\s*(?:inch|inches|in|cm|mm|"))?\b/gi,
-      ""
-    );
+    // Strip pan/baking dimensions like "9x13", "8 x 8 inch", "9×13", "9-inch" before parsing servings
+    const withoutDimensions = cleaned
+      .replace(
+        /\b\d+(?:\.\d+)?\s*[x×]\s*\d+(?:\.\d+)?(?:\s*(?:inch|inches|in|cm|mm|"))?\b/gi,
+        ""
+      )
+      .replace(/\b\d+(?:\.\d+)?\s*[-–]?\s*(?:inch|inches|cm|mm)\b/gi, "");
 
     // Pure number candidate (common on WP Recipe Maker: ["6", "6 servings"])
     const pureNum = withoutDimensions.trim().match(/^(\d{1,3})$/);
@@ -587,7 +598,28 @@ function parseServings(value: unknown): { servings: number; yieldNote: string } 
       if (n >= 1 && n <= 200) return { servings: n, yieldNote: "" };
     }
 
-    // Range like "3 - 4 servings" or "4 to 6"
+    // Explicit serving/portion/slice range or count FIRST so "2-3 cups (6 servings)" -> 6
+    const explicitRangeMatch = withoutDimensions.match(
+      /\b(\d{1,3})\s*(?:[-–—]|to)\s*(\d{1,3})\s*(?:servings?|portions?|people|slices?|pieces?|bars?|squares?|cookies?|muffins?|tacos?|sandwiches?|rolls?|buns?)\b/i
+    );
+    if (explicitRangeMatch) {
+      const upper = parseInt(explicitRangeMatch[2], 10);
+      if (upper >= 1 && upper <= 200) {
+        return { servings: upper, yieldNote: "" };
+      }
+    }
+
+    const explicitMatch = withoutDimensions.match(
+      /\b(\d{1,3})\s*(?:servings?|portions?|people|slices?|pieces?|bars?|squares?|cookies?|muffins?|tacos?|sandwiches?|rolls?|buns?)\b/i
+    );
+    if (explicitMatch) {
+      const n = parseInt(explicitMatch[1], 10);
+      if (n >= 1 && n <= 200) {
+        return { servings: n, yieldNote: "" };
+      }
+    }
+
+    // Bare range like "4 to 6" or "3-4"
     const rangeMatch = withoutDimensions.match(/\b(\d{1,3})\s*(?:[-–—]|to)\s*(\d{1,3})\b/i);
     if (rangeMatch) {
       const upper = parseInt(rangeMatch[2], 10);
@@ -596,12 +628,10 @@ function parseServings(value: unknown): { servings: number; yieldNote: string } 
       }
     }
 
-    // Explicit serving/portion/slice count (e.g. "1 9x13 pan (12 slices)" -> 12)
-    const explicitMatch = withoutDimensions.match(
-      /\b(\d{1,3})\s*(?:servings?|portions?|people|slices?|pieces?|bars?|squares?|cookies?|muffins?|tacos?|sandwiches?|rolls?|buns?|cups?)\b/i
-    );
-    if (explicitMatch) {
-      const n = parseInt(explicitMatch[1], 10);
+    // Explicit cup yield fallback (e.g. "4 cups")
+    const cupYieldMatch = withoutDimensions.match(/\b(\d{1,3})\s*cups?\b/i);
+    if (cupYieldMatch) {
+      const n = parseInt(cupYieldMatch[1], 10);
       if (n >= 1 && n <= 200) {
         return { servings: n, yieldNote: "" };
       }
@@ -628,12 +658,15 @@ function parseNumericToken(raw: string): number | null {
   const s = raw.trim();
   if (!s) return null;
 
-  // Replace unicode fractions with spaced decimal additions (supports "1½", "1 ½", "1 and ½")
+  // Replace unicode fractions with spaced decimal additions (supports "1½", "1 ½", "1-½", "1 and ½")
   let normalized = s;
   for (const [glyph, val] of Object.entries(UNICODE_FRACTIONS)) {
     if (normalized.includes(glyph)) {
       const idx = normalized.indexOf(glyph);
-      const before = normalized.slice(0, idx).replace(/\band\s*$/i, "").trim();
+      const before = normalized
+        .slice(0, idx)
+        .replace(/(?:\band\s*|[-–—]\s*)$/i, "")
+        .trim();
       const after = normalized.slice(idx + glyph.length).trim();
       if (!after) {
         const whole = before ? parseFloat(before) : 0;
@@ -671,16 +704,18 @@ function parseNumericToken(raw: string): number | null {
   return null;
 }
 
+// Supports mixed ASCII ("1 1/2", "1-1/2", "1 and 1/3"), mixed Unicode ("1½", "1-½", "1 and ½"),
+// simple fractions ("3/4", "½"), and decimals/integers.
 const QTY_TOKEN_PATTERN =
-  "(?:\\d+\\s+(?:and\\s+)?\\d+\\s*/\\s*\\d+|\\d+\\s*/\\s*\\d+|\\d+(?:\\.\\d+)?\\s*(?:and\\s+)?[¼½¾⅐⅑⅒⅓⅔⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞]|[¼½¾⅐⅑⅒⅓⅔⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞]|\\d+(?:\\.\\d+)?)";
+  "(?:\\d+\\s*(?:[-\\s]|\\s+and\\s+)\\s*\\d+\\s*/\\s*\\d+|\\d+\\s*/\\s*\\d+|\\d+(?:\\.\\d+)?\\s*(?:[-\\s]|\\s+and\\s+)?[¼½¾⅐⅑⅒⅓⅔⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞]|[¼½¾⅐⅑⅒⅓⅔⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞]|\\d+(?:\\.\\d+)?)";
 
 const RANGE_PREFIX_RE = new RegExp(
-  `^(${QTY_TOKEN_PATTERN})\\s*(?:[-–—]|to)\\s*(${QTY_TOKEN_PATTERN})(?:\\s+|$)(.*)$`,
+  `^(${QTY_TOKEN_PATTERN})\\s*(?:[-–—]|to)\\s*(${QTY_TOKEN_PATTERN})(?:([a-zA-Z]{1,10})\\b\\s*|(?:\\s+|$))(.*)$`,
   "i"
 );
 const SINGLE_PREFIX_RE = new RegExp(`^(${QTY_TOKEN_PATTERN})(?:\\s+|$)(.*)$`, "i");
 const ATTACHED_UNIT_RE = /^(\d+(?:\.\d+)?)([a-zA-Z]{1,10})\b\s*(.*)$/;
-const DIMENSION_PREFIX_RE = /^\d+(?:\.\d+)?\s*[x×]\s*\d+/i;
+const DIMENSION_PREFIX_RE = /^\d+(?:\.\d+)?\s*(?:[x×]\s*\d+|[-–]?\s*(?:inch|inches|in\b|cm\b|mm\b))/i;
 
 function splitUnitAndName(rest: string): { unit: string; name: string } {
   const trimmed = rest.trim();
@@ -701,6 +736,22 @@ function splitUnitAndName(rest: string): { unit: string; name: string } {
       return {
         unit: parenContainer[2].replace(/\.$/, ""),
         name: rem ? `${rem} ${parenContainer[1]}` : parenContainer[1],
+      };
+    }
+  }
+
+  // Handle unparenthesized container size right after qty: e.g. "15-oz can black beans", "14.5 oz cans tomatoes"
+  const bareContainer = trimmed.match(
+    /^(\d+(?:\.\d+)?\s*[-–]?\s*(?:oz\.?|ounces?|g|ml|lb\.?|lbs\.?))\s+([a-zA-Z]+\.?)\b\s*(.*)$/i
+  );
+  if (bareContainer) {
+    const candidateUnit = bareContainer[2].replace(/\.$/, "").toLowerCase();
+    if (KNOWN_UNITS.has(candidateUnit)) {
+      const sizeTag = `(${bareContainer[1].trim()})`;
+      const rem = bareContainer[3].replace(/^of\s+/i, "").trim();
+      return {
+        unit: bareContainer[2].replace(/\.$/, ""),
+        name: rem ? `${rem} ${sizeTag}` : sizeTag,
       };
     }
   }
@@ -738,25 +789,52 @@ export function parseIngredientLine(rawLine: string): Ingredient {
   const cleaned = cleanText(rawLine);
   if (!cleaned) return { name: "", amount: 0, unit: "" };
 
-  // Avoid misparsing equipment/pan dimensions like "9x13 baking dish"
+  // Avoid misparsing equipment/pan dimensions like "9x13 baking dish" or "2-inch cubes"
   if (DIMENSION_PREFIX_RE.test(cleaned)) {
     return { name: cleanIngredientName(cleaned), amount: 0, unit: "" };
   }
 
-  // 1. Cook Well comma-postfix format: "Yeast, 9 g" or "Extra Virgin Olive Oil, 20 g + a drizzle"
+  // 1. Cook Well comma-postfix format: "Yeast, 9 g", "Garlic, 3 to 4 cloves", "Lemon juice, about 2 tbsp"
   const commaIdx = cleaned.lastIndexOf(",");
   if (commaIdx > 0 && !/^\d|^[¼½¾⅓⅔⅛⅜⅝⅞]/.test(cleaned)) {
     const leftName = cleaned.slice(0, commaIdx).trim();
     const rightMeasure = cleaned.slice(commaIdx + 1).trim();
-    const rightMatch = rightMeasure.match(
-      new RegExp(`^(${QTY_TOKEN_PATTERN})\\s*([a-zA-Z]+\\.?)?(.*)$`)
-    );
-    if (leftName && rightMatch && !DIMENSION_PREFIX_RE.test(rightMeasure)) {
-      const amount = parseNumericToken(rightMatch[1]);
+    const rightNormalized = rightMeasure.replace(/^(?:about|approx\.?|approximately|~)\s+/i, "").trim();
+    if (leftName && rightNormalized && !DIMENSION_PREFIX_RE.test(rightNormalized)) {
+      const rightRangeMatch = rightNormalized.match(
+        new RegExp(`^(${QTY_TOKEN_PATTERN})\\s*(?:[-–—]|to)\\s*(${QTY_TOKEN_PATTERN})\\s*([a-zA-Z]+\\.?)?(.*)$`, "i")
+      );
+      const rightSingleMatch = rightNormalized.match(
+        new RegExp(`^(${QTY_TOKEN_PATTERN})\\s*([a-zA-Z]+\\.?)?(.*)$`, "i")
+      );
+
+      let amount: number | null = null;
+      let rawUnit = "";
+      let trailing = "";
+
+      if (rightRangeMatch) {
+        const low = parseNumericToken(rightRangeMatch[1]);
+        const high = parseNumericToken(rightRangeMatch[2]);
+        if (low !== null && high !== null && high >= low) {
+          amount = roundAmount(high);
+          rawUnit = (rightRangeMatch[3] || "").replace(/\.$/, "");
+          trailing = (rightRangeMatch[4] || "").trim();
+        }
+      }
+
+      if (amount === null && rightSingleMatch) {
+        // Reject hyphenated dimension phrases like "2-inch cubes" where trailing starts with "-"
+        const candidateTrailing = (rightSingleMatch[3] || "").trim();
+        const candidateUnit = (rightSingleMatch[2] || "").replace(/\.$/, "");
+        if (!candidateTrailing.startsWith("-") || candidateUnit) {
+          amount = parseNumericToken(rightSingleMatch[1]);
+          rawUnit = candidateUnit;
+          trailing = candidateTrailing;
+        }
+      }
+
       if (amount !== null && amount > 0) {
-        const rawUnit = (rightMatch[2] || "").replace(/\.$/, "");
-        const trailing = (rightMatch[3] || "").trim();
-        const isKnownUnit = rawUnit && KNOWN_UNITS.has(rawUnit.toLowerCase());
+        const isKnownUnit = Boolean(rawUnit) && KNOWN_UNITS.has(rawUnit.toLowerCase());
         const unit = isKnownUnit ? rawUnit : "";
         const extra = isKnownUnit ? trailing : `${rawUnit} ${trailing}`.trim();
         const finalName = extra
@@ -767,29 +845,46 @@ export function parseIngredientLine(rawLine: string): Ingredient {
     }
   }
 
-  // 2. Range prefix: "2-3 cloves garlic" or "2 to 3 tbsp oil"
+  // 2. Range prefix: "2-3 cloves garlic", "2 to 3 tbsp oil", "200-250g bread flour"
+  // Guard `high >= low` so hyphenated mixed fractions like "1-1/2 cups" are NOT treated as ranges!
   const rangeMatch = cleaned.match(RANGE_PREFIX_RE);
   if (rangeMatch) {
     const low = parseNumericToken(rangeMatch[1]);
     const high = parseNumericToken(rangeMatch[2]);
-    const rest = rangeMatch[3].trim();
-    if (low !== null && high !== null && rest) {
-      const { unit, name } = splitUnitAndName(rest);
-      const finalName = cleanIngredientName(name || rest);
-      return {
-        name: finalName,
-        amount: roundAmount(high),
-        unit,
-      };
+    const attachedUnit = (rangeMatch[3] || "").trim();
+    const rest = (rangeMatch[4] || "").trim();
+    if (low !== null && high !== null && high >= low && rest) {
+      if (attachedUnit && KNOWN_UNITS.has(attachedUnit.toLowerCase())) {
+        const cleanedRest = rest.replace(/^of\s+/i, "").trim();
+        return {
+          name: cleanIngredientName(cleanedRest || rest),
+          amount: roundAmount(high),
+          unit: attachedUnit,
+        };
+      }
+      if (!attachedUnit) {
+        const { unit, name } = splitUnitAndName(rest);
+        const finalName = cleanIngredientName(name || rest);
+        return {
+          name: finalName,
+          amount: roundAmount(high),
+          unit,
+        };
+      }
     }
   }
 
-  // 3. Attached metric unit prefix: "450g bread flour", "20ml water"
+  // 3. Attached metric/US unit prefix: "450g bread flour", "20ml water", "200g of butter", "450g (3 cups) flour"
   const attachedMatch = cleaned.match(ATTACHED_UNIT_RE);
   if (attachedMatch && KNOWN_UNITS.has(attachedMatch[2].toLowerCase())) {
     const amount = parseNumericToken(attachedMatch[1]);
-    const rest = attachedMatch[3].trim();
+    let rest = attachedMatch[3].trim();
     if (amount !== null && rest) {
+      const parenAfterUnit = rest.match(/^(\([^)]{1,48}\))\s+(.+)$/);
+      if (parenAfterUnit) {
+        rest = `${parenAfterUnit[2].trim()} ${parenAfterUnit[1]}`;
+      }
+      rest = rest.replace(/^of\s+/i, "").trim();
       return {
         name: cleanIngredientName(rest),
         amount,
@@ -798,7 +893,7 @@ export function parseIngredientLine(rawLine: string): Ingredient {
     }
   }
 
-  // 4. Standard prefix: "1 1/4 lbs chicken", "½ cup sugar", "3 large eggs"
+  // 4. Standard prefix: "1 1/4 lbs chicken", "1-1/2 cups flour", "½ cup sugar", "3 large eggs"
   const singleMatch = cleaned.match(SINGLE_PREFIX_RE);
   if (singleMatch) {
     const amount = parseNumericToken(singleMatch[1]);
@@ -820,7 +915,7 @@ export function parseIngredientLine(rawLine: string): Ingredient {
 function sanitizeSectionLabel(raw: string): string {
   let label = cleanText(raw)
     .replace(/:+$/g, "")
-    .replace(/[^A-Za-z0-9 &/'-]/g, " ")
+    .replace(/[^\p{L}\p{N} &/'-]/gu, " ")
     .replace(/\s+/g, " ")
     .trim();
 
@@ -841,7 +936,7 @@ function sanitizeSectionLabel(raw: string): string {
   if (label.length < 2) return "";
 
   label = label.charAt(0).toUpperCase() + label.slice(1);
-  if (!/^[A-Z][A-Za-z0-9 &/'-]{1,32}$/.test(label)) return "";
+  if (!/^[\p{Lu}][\p{L}\p{N} &/'-]{1,32}$/u.test(label)) return "";
   return label;
 }
 
@@ -866,6 +961,20 @@ function formatHowToStep(rawName: unknown, rawText: unknown): string {
   return `${name} — ${text}`;
 }
 
+function isExplicitHowToSection(obj: Record<string, unknown>): boolean {
+  const typeVal = obj["@type"];
+  const types = Array.isArray(typeVal) ? typeVal : typeof typeVal === "string" ? [typeVal] : [];
+  if (types.some((t) => typeof t === "string" && t.endsWith("HowToSection"))) {
+    return true;
+  }
+  // If @type is explicitly HowToStep, NEVER treat it as a section even when it has nested itemListElement
+  if (types.some((t) => typeof t === "string" && t.endsWith("HowToStep"))) {
+    return false;
+  }
+  // Untyped section object containing itemListElement AND a section name
+  return types.length === 0 && Array.isArray(obj.itemListElement) && typeof obj.name === "string";
+}
+
 function extractInstructions(rawInstructions: unknown): string[] {
   if (!rawInstructions) return [];
 
@@ -883,13 +992,9 @@ function extractInstructions(rawInstructions: unknown): string[] {
   const sectionLabels = new Set<string>();
   for (const entry of list) {
     if (entry && typeof entry === "object") {
-      const typeVal = (entry as any)["@type"];
-      const isSection =
-        typeVal === "HowToSection" ||
-        (Array.isArray(typeVal) && typeVal.includes("HowToSection")) ||
-        Array.isArray((entry as any).itemListElement);
-      if (isSection) {
-        const label = sanitizeSectionLabel((entry as any).name);
+      const obj = entry as Record<string, unknown>;
+      if (isExplicitHowToSection(obj)) {
+        const label = sanitizeSectionLabel(String(obj.name || ""));
         if (label) sectionLabels.add(label.toLowerCase());
       }
     }
@@ -921,15 +1026,17 @@ function extractInstructions(rawInstructions: unknown): string[] {
     }
     if (typeof node === "object") {
       const obj = node as Record<string, unknown>;
-      const typeVal = obj["@type"];
-      const types = Array.isArray(typeVal) ? typeVal : typeof typeVal === "string" ? [typeVal] : [];
-      const isSection =
-        types.some((t) => typeof t === "string" && t.endsWith("HowToSection")) ||
-        obj.itemListElement !== undefined;
+      const isSection = isExplicitHowToSection(obj);
 
       if (isSection && obj.itemListElement !== undefined) {
         const label = useSectionPrefixes ? sanitizeSectionLabel(String(obj.name || "")) : "";
         visit(obj.itemListElement, label || activeSectionPrefix);
+        return;
+      }
+
+      // HowToStep containing nested HowToDirection/HowToTip itemListElement
+      if (obj.itemListElement !== undefined) {
+        visit(obj.itemListElement, activeSectionPrefix);
         return;
       }
 
@@ -1080,6 +1187,26 @@ const HALAL_RULES: HalalRule[] = [
     note: "Replaced pepperoni with Halal beef pepperoni.",
   },
   {
+    pattern: /(?<!\b(?:beef|chicken|turkey|lamb|halal|soy|vegan|vegetarian|plant-based)\s)\b(?:pork\s+)?chorizo\b/gi,
+    replacement: "halal spiced beef chorizo",
+    note: "Replaced chorizo with Halal spiced beef chorizo.",
+  },
+  {
+    pattern: /(?<!\b(?:beef|turkey|chicken|halal)\s)\b(?:pork\s+)?salami\b/gi,
+    replacement: "halal beef salami",
+    note: "Replaced salami with Halal beef salami.",
+  },
+  {
+    pattern: /(?<!\b(?:beef|lamb|halal)\s)\b(?:pork\s+)?(?:spare\s*ribs?|baby\s+back\s+ribs?)\b/gi,
+    replacement: "halal beef ribs",
+    note: "Replaced spareribs with Halal beef ribs.",
+  },
+  {
+    pattern: /\b(?:carnitas|al\s+pastor)\b/gi,
+    replacement: "spiced braised beef or chicken",
+    note: "Replaced pork dish filling with Halal spiced beef or chicken.",
+  },
+  {
     pattern: /(?<!\b(?:turkey|beef|chicken|lamb|halal|vegan|vegetarian|plant-based)\s)\b(?:pork\s+)?(?:ham|gammon)\b/gi,
     replacement: "halal smoked turkey",
     note: "Replaced ham with Halal smoked turkey.",
@@ -1105,12 +1232,17 @@ const HALAL_RULES: HalalRule[] = [
     note: "Replaced gelatin with agar-agar or Halal beef gelatin.",
   },
   {
-    pattern: /(?<!\b(?:non-alcoholic|alcohol-free|zero-proof)\s)\b(?:dry\s+)?(?:red|white|ros[eé]|cooking|marsala|madeira|port|shaoxing|rice)\s+wine\b(?!\s+vinegar)/gi,
+    pattern: /(?<!\b(?:non-alcoholic|alcohol-free|zero-proof)\s)\b(?:dry\s+)?(?:red|white|ros[eé]|cooking|marsala|madeira|port|shaoxing|rice)\s+wine\b(?!\s+(?:vinegar|bottle|glass(?:es)?|rack|opener))/gi,
     replacement: "rich broth with a splash of grape juice and vinegar",
     note: "Substituted wine with broth and a splash of grape juice/vinegar.",
   },
   {
-    pattern: /(?<!\b(?:non-alcoholic|alcohol-free|zero-proof)\s)\bwine\b(?!\s+vinegar)/gi,
+    pattern: /\bshaoxing\b(?!\s+vinegar)/gi,
+    replacement: "broth with a splash of rice vinegar",
+    note: "Substituted Shaoxing wine with broth and rice vinegar.",
+  },
+  {
+    pattern: /(?<!\b(?:non-alcoholic|alcohol-free|zero-proof)\s)\bwine\b(?!\s+(?:vinegar|bottle|glass(?:es)?|rack|opener))/gi,
     replacement: "rich broth with a splash of grape juice and vinegar",
     note: "Substituted wine with broth and a splash of grape juice/vinegar.",
   },
@@ -1125,14 +1257,19 @@ const HALAL_RULES: HalalRule[] = [
     note: "Substituted sherry with broth and apple cider vinegar.",
   },
   {
-    pattern: /(?<!\b(?:non-alcoholic|alcohol-free|zero-proof)\s)\bchampagne\b(?!\s+(?:vinegar|grapes?|mangoe?s?))/gi,
+    pattern: /(?<!\b(?:non-alcoholic|alcohol-free|zero-proof)\s)\b(?:champagne|prosecco)\b(?!\s+(?:vinegar|grapes?|mangoe?s?))/gi,
     replacement: "sparkling white grape juice",
-    note: "Substituted champagne with sparkling white grape juice.",
+    note: "Substituted sparkling wine with sparkling white grape juice.",
   },
   {
-    pattern: /(?<!\b(?:root|ginger|birch|non-alcoholic|alcohol-free|zero-proof)\s)\b(?:dark\s+|light\s+|amber\s+|lager\s+|stout\s+)?beer\b/gi,
+    pattern: /(?<!\b(?:root|ginger|birch|non-alcoholic|alcohol-free|zero-proof)\s)\b(?:dark\s+|light\s+|amber\s+|lager\s+|stout\s+)?beer\b(?!\s+(?:can|bottle|glass))/gi,
     replacement: "rich beef or vegetable broth",
     note: "Substituted beer with rich broth.",
+  },
+  {
+    pattern: /(?<!\b(?:ginger|non-alcoholic|alcohol-free|zero-proof)\s)\b(?:pale\s+ale|amber\s+ale|brown\s+ale|wheat\s+ale|ipa|lager)\b/gi,
+    replacement: "rich beef or vegetable broth",
+    note: "Substituted ale/lager with rich broth.",
   },
   {
     pattern: /\b(?:guinness|(?:dark|irish|oatmeal|imperial)\s+stout)\b/gi,
@@ -1145,7 +1282,7 @@ const HALAL_RULES: HalalRule[] = [
     note: "Substituted hard cider with non-alcoholic apple cider.",
   },
   {
-    pattern: /\b(?:vodka|tequila|brandy|cognac|whiskey|whisky|scotch|rye\s+whisk(?:ey|y)|kahl[uú]a|amaretto|grand\s+marnier|cointreau|triple\s+sec|liqueur)\b/gi,
+    pattern: /\b(?:vodka|tequila|brandy|cognac|whiskey|whisky|scotch|rye\s+whisk(?:ey|y)|kahl[uú]a|amaretto|grand\s+marnier|cointreau|triple\s+sec|kirsch|liqueur)\b/gi,
     replacement: "non-alcoholic broth or juice",
     note: "Substituted alcohol with a non-alcoholic alternative.",
   },
@@ -1310,6 +1447,47 @@ function extractMetaContent(html: string, names: string[]): string {
   return "";
 }
 
+function escapeControlCharsInsideJsonStrings(input: string): string {
+  let out = "";
+  let inString = false;
+  let escaped = false;
+
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (inString) {
+      if (escaped) {
+        out += ch;
+        escaped = false;
+        continue;
+      }
+      if (ch === "\\") {
+        out += ch;
+        escaped = true;
+        continue;
+      }
+      if (ch === '"') {
+        out += ch;
+        inString = false;
+        continue;
+      }
+      const code = ch.charCodeAt(0);
+      if (code < 0x20) {
+        if (ch === "\n") out += "\\n";
+        else if (ch === "\r") out += "\\r";
+        else if (ch === "\t") out += "\\t";
+        continue;
+      }
+      out += ch;
+    } else {
+      if (ch === '"') {
+        inString = true;
+      }
+      out += ch;
+    }
+  }
+  return out;
+}
+
 function repairAndParseJsonLd(raw: string): unknown | null {
   let cleaned = raw
     .trim()
@@ -1324,13 +1502,9 @@ function repairAndParseJsonLd(raw: string): unknown | null {
   try {
     return JSON.parse(cleaned);
   } catch {
-    // Repair unescaped control characters inside JSON strings (common in WordPress plugins)
-    const repaired = cleaned.replace(/[\u0000-\u001f]/g, (ch) => {
-      if (ch === "\n") return "\\n";
-      if (ch === "\r") return "\\r";
-      if (ch === "\t") return "\\t";
-      return "";
-    });
+    // Repair unescaped control characters inside JSON string literals only (common in WordPress plugins),
+    // preserving legal structural whitespace outside strings.
+    const repaired = escapeControlCharsInsideJsonStrings(cleaned);
     try {
       return JSON.parse(repaired);
     } catch {
@@ -1572,7 +1746,11 @@ function extractFromJsonLd(html: string, pageUrl: string): ParsedRecipeData | nu
   let best = recipeNodes[0];
   let bestScore = -1;
   for (const node of recipeNodes) {
-    const ingCount = Array.isArray(node.recipeIngredient) ? node.recipeIngredient.length : 0;
+    const ingCount = Array.isArray(node.recipeIngredient)
+      ? node.recipeIngredient.length
+      : Array.isArray(node.ingredients)
+      ? node.ingredients.length
+      : 0;
     const instCount = Array.isArray(node.recipeInstructions)
       ? node.recipeInstructions.length
       : typeof node.recipeInstructions === "string" && node.recipeInstructions.trim()
@@ -1641,9 +1819,12 @@ function extractFromJsonLd(html: string, pageUrl: string): ParsedRecipeData | nu
   });
 }
 
-function extractMicrodataValues(html: string, prop: string): string[] {
+function extractMicrodataValues(
+  html: string,
+  prop: string,
+  options?: { splitListItems?: boolean; readImageAttrs?: boolean }
+): string[] {
   const results: string[] = [];
-  // Linear non-backtracking scan for itemprop="<prop>"
   const tagRe = new RegExp(
     `<([a-zA-Z0-9]+)\\b[^>]*\\bitemprop=["']${prop}["'][^>]*>`,
     "gi"
@@ -1653,7 +1834,7 @@ function extractMicrodataValues(html: string, prop: string): string[] {
     const tagName = match[1].toLowerCase();
     const openTag = match[0];
 
-    // Self-contained content attribute (e.g. <meta itemprop="totalTime" content="PT30M">)
+    // Self-contained attributes: content="...", datetime="PT30M" (for <time>), src/href (for image)
     const contentAttr = openTag.match(/\bcontent=["']([^"']+)["']/i);
     if (contentAttr?.[1]) {
       const val = cleanText(contentAttr[1]);
@@ -1661,12 +1842,54 @@ function extractMicrodataValues(html: string, prop: string): string[] {
       continue;
     }
 
+    if (tagName === "time") {
+      const dtAttr = openTag.match(/\bdatetime=["']([^"']+)["']/i);
+      if (dtAttr?.[1]) {
+        const val = cleanText(dtAttr[1]);
+        if (val) {
+          results.push(val);
+          continue;
+        }
+      }
+    }
+
+    if (options?.readImageAttrs) {
+      const srcAttr = openTag.match(/\b(?:src|href)=["']([^"']+)["']/i);
+      if (srcAttr?.[1]) {
+        const val = srcAttr[1].trim();
+        if (val) results.push(val);
+        continue;
+      }
+    }
+
+    if (tagName === "meta" || tagName === "img" || tagName === "link" || openTag.endsWith("/>")) {
+      continue;
+    }
+
     const startIdx = match.index + openTag.length;
-    const closeToken = `</${tagName}>`;
-    const closeIdx = html.toLowerCase().indexOf(closeToken, startIdx);
-    if (closeIdx !== -1 && closeIdx - startIdx <= 4000) {
-      const val = cleanText(html.slice(startIdx, closeIdx));
-      if (val) results.push(val);
+    const innerHtml = extractBalancedInnerHtml(html, tagName, startIdx, 12_000);
+
+    // When itemprop="recipeInstructions" wraps an <ol>/<ul>/<div> containing <li> or <p> steps,
+    // split each item cleanly instead of smashing every step into one string.
+    if (options?.splitListItems && /<li\b/i.test(innerHtml)) {
+      const liSteps = extractListTagTexts(innerHtml, "li", true);
+      if (liSteps.length > 0) {
+        for (const step of liSteps) {
+          if (results.length < 100) results.push(step);
+        }
+        continue;
+      }
+    }
+
+    const val = cleanText(innerHtml, Boolean(options?.splitListItems));
+    if (val) {
+      if (options?.splitListItems && val.includes("\n")) {
+        for (const line of val.split(/\n+/).map((l) => l.trim()).filter(Boolean)) {
+          if (results.length < 100) results.push(line);
+        }
+      } else {
+        results.push(val);
+      }
     }
   }
   return results;
@@ -1679,7 +1902,9 @@ function extractFromMicrodata(html: string, pageUrl: string): ParsedRecipeData |
     ...extractMicrodataValues(html, "recipeIngredient"),
     ...extractMicrodataValues(html, "ingredients"),
   ];
-  const rawInstructions = extractMicrodataValues(html, "recipeInstructions");
+  const rawInstructions = extractMicrodataValues(html, "recipeInstructions", {
+    splitListItems: true,
+  });
 
   if (rawIngredients.length === 0 && rawInstructions.length === 0) {
     return null;
@@ -1709,10 +1934,12 @@ function extractFromMicrodata(html: string, pageUrl: string): ParsedRecipeData |
     title
   );
 
-  const imageUrl = sanitizeImageUrl(
-    extractMetaContent(html, ["og:image", "twitter:image"]),
-    pageUrl
-  );
+  const microImage = extractMicrodataValues(html, "image", { readImageAttrs: true })
+    .map((candidate) => sanitizeImageUrl(candidate, pageUrl))
+    .find(Boolean);
+  const imageUrl =
+    microImage ||
+    sanitizeImageUrl(extractMetaContent(html, ["og:image", "twitter:image"]), pageUrl);
 
   return finalizeRecipe({
     title,
@@ -1778,14 +2005,23 @@ export function validateRecipeCompleteness(recipe: {
 
   const ingredientNames = validIngredients.map((i) => i.name.trim().toLowerCase());
   const allStepsText = validSteps.join("\n");
-  const stepsWithoutDusting = allStepsText.replace(
+  // Strip optional serving suggestions and non-ingredient idioms so valid recipes don't false-reject
+  const stepsWithoutServingIdioms = allStepsText
+    .replace(/\bvanilla(?:\s+bean)?\s+ice\s+cream\b/gi, " ")
+    .replace(/\bchocolate\s+(?:sauce|syrup|ice\s+cream)\b/gi, " ")
+    .replace(/\bserve(?:\s+warm|\s+hot|\s+immediately|\s+chilled)?\s+(?:with|alongside|topped\s+with)\s+[^.!?\n]+/gi, " ")
+    .replace(/\begg[- ]free\b/gi, " ");
+  const stepsWithoutDusting = stepsWithoutServingIdioms.replace(
     /\bflour\s+(?:the\s+|your\s+|a\s+)?(?:surface|counter|countertop|board|pan|tin|sheet|work\s+surface|hands)\b/gi,
     " "
   );
-  const stepsWithoutGreasing = allStepsText.replace(
-    /\bbutter\s+(?:the\s+|your\s+|a\s+)?(?:pan|dish|tin|baking|skillet|mold|sides)\b/gi,
-    " "
-  );
+  const stepsWithoutGreasing = stepsWithoutServingIdioms
+    .replace(
+      /\bbutter\s+(?:the\s+|your\s+|a\s+)?(?:pan|dish|tin|baking|skillet|mold|sides)\b/gi,
+      " "
+    )
+    .replace(/\b(?:peanut|almond|cashew|sunflower|apple|pumpkin|cookie|cocoa)\s+butter\b/gi, " ")
+    .replace(/\bbutter\s+(?:naan|chicken|lettuce|knife)\b/gi, " ");
 
   const criticalChecks: Array<{
     label: string;
@@ -1796,6 +2032,7 @@ export function validateRecipeCompleteness(recipe: {
     {
       label: "granulated/white sugar",
       stepRe: /\b(?:granulated|white|caster)\s+sugar\b/i,
+      stepSource: stepsWithoutServingIdioms,
       ingCheck: (n) =>
         /\bsugar\b/i.test(n) &&
         !(
@@ -1806,38 +2043,45 @@ export function validateRecipeCompleteness(recipe: {
     {
       label: "brown sugar",
       stepRe: /\bbrown\s+sugar\b/i,
+      stepSource: stepsWithoutServingIdioms,
       ingCheck: (n) => /\b(?:brown\s+sugar|muscovado)\b/i.test(n),
     },
     {
       label: "egg yolk",
       stepRe: /\begg\s+yolks?\b/i,
+      stepSource: stepsWithoutServingIdioms,
       ingCheck: (n) => /\b(?:egg\s+yolks?|yolks?|eggs?)\b/i.test(n),
     },
     {
       label: "eggs",
       stepRe:
         /\b(?:add|beat|whisk|mix|stir|fold|incorporate|crack|combine)[^.;\n]{0,60}\beggs?\b(?!\s*(?:wash|noodles?|plant|roll)|-)|\b(?:the|an?)\s+eggs?\b(?!\s*(?:wash|noodles?|plant|roll)|-)/i,
+      stepSource: stepsWithoutServingIdioms,
       ingCheck: (n) => /\b(?:eggs?|yolks?|egg\s+whites?)\b/i.test(n),
     },
     {
       label: "baking soda",
       stepRe: /\bbaking\s+soda\b/i,
+      stepSource: stepsWithoutServingIdioms,
       ingCheck: (n) =>
         /\b(?:baking\s+soda|bicarbonate\s+of\s+soda|sodium\s+bicarbonate)\b/i.test(n),
     },
     {
       label: "baking powder",
       stepRe: /\bbaking\s+powder\b/i,
+      stepSource: stepsWithoutServingIdioms,
       ingCheck: (n) => /\bbaking\s+powder\b/i.test(n),
     },
     {
       label: "vanilla",
       stepRe: /\bvanilla(?:\s+extract|\s+bean|\s+paste)?\b/i,
+      stepSource: stepsWithoutServingIdioms,
       ingCheck: (n) => /\bvanilla\b/i.test(n),
     },
     {
       label: "yeast",
       stepRe: /\b(?:active\s+dry\s+|instant\s+|fresh\s+)?yeast\b/i,
+      stepSource: stepsWithoutServingIdioms,
       ingCheck: (n) => /\byeast\b/i.test(n),
     },
     {
@@ -1856,17 +2100,20 @@ export function validateRecipeCompleteness(recipe: {
     {
       label: "cocoa powder",
       stepRe: /\bcocoa\s+powder\b/i,
+      stepSource: stepsWithoutServingIdioms,
       ingCheck: (n) => /\bcocoa\b/i.test(n),
     },
     {
       label: "chocolate",
       stepRe: /\bchocolate(?:\s+chips?|\s+chunks?|\s+bars?)?\b/i,
+      stepSource: stepsWithoutServingIdioms,
       ingCheck: (n) => /\b(?:chocolate|cacao)\b/i.test(n),
     },
     {
       label: "salt",
       stepRe:
         /\b(?:add|whisk\s+in|mix\s+in|fold\s+in|stir\s+in|combine|sift)[^.;\n]{0,50}\b(?:kosher\s+|sea\s+|flaky\s+|fine\s+|table\s+)?salt\b(?!ed)/i,
+      stepSource: stepsWithoutServingIdioms,
       ingCheck: (n) => /\bsalt\b/i.test(n),
     },
   ];
@@ -1961,6 +2208,15 @@ function extractBalancedInnerHtml(
   return html.slice(contentStartIdx, limit);
 }
 
+function buildClassAttrRegex(tagPattern: string, className: string): RegExp {
+  const escapedClass = className.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  // Match exact whitespace-delimited CSS class token (not \b, which false-matches hyphenated suffixes like "-body")
+  return new RegExp(
+    `<(${tagPattern})\\b[^>]*\\bclass=["'](?:[^"']*\\s)?${escapedClass}(?:\\s[^"']*)?["'][^>]*>`,
+    "gi"
+  );
+}
+
 function extractElementsTextByClass(
   html: string,
   tagPattern: string,
@@ -1970,11 +2226,7 @@ function extractElementsTextByClass(
   maxScanBytes = 6_000
 ): string[] {
   const results: string[] = [];
-  const escapedClass = classSubstring.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const tagRe = new RegExp(
-    `<(${tagPattern})\\b[^>]*\\bclass=["'][^"']*\\b${escapedClass}\\b[^"']*["'][^>]*>`,
-    "gi"
-  );
+  const tagRe = buildClassAttrRegex(tagPattern, classSubstring);
 
   let match: RegExpExecArray | null;
   while ((match = tagRe.exec(html)) !== null && results.length < maxItems) {
@@ -1997,17 +2249,18 @@ function extractInnerHtmlBlocksByClass(
   maxScanBytes = 35_000
 ): string[] {
   const blocks: string[] = [];
-  const escapedClass = classSubstring.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const tagRe = new RegExp(
-    `<(${tagPattern})\\b[^>]*\\bclass=["'][^"']*\\b${escapedClass}\\b[^"']*["'][^>]*>`,
-    "gi"
-  );
+  const tagRe = buildClassAttrRegex(tagPattern, classSubstring);
+  let lastEnd = -1;
 
   let match: RegExpExecArray | null;
   while ((match = tagRe.exec(html)) !== null && blocks.length < 10) {
+    // Skip nested blocks already contained inside a previously extracted outer block
+    if (match.index < lastEnd) continue;
     const tagName = match[1];
     const startIdx = match.index + match[0].length;
-    blocks.push(extractBalancedInnerHtml(html, tagName, startIdx, maxScanBytes));
+    const inner = extractBalancedInnerHtml(html, tagName, startIdx, maxScanBytes);
+    lastEnd = startIdx + inner.length;
+    blocks.push(inner);
   }
 
   return blocks;
@@ -2028,49 +2281,116 @@ function extractListTagTexts(fragment: string, tagName: "li" | "p", preserveNewl
   return items;
 }
 
+function extractGroupedIngredientsFromBlock(
+  fragment: string
+): Array<{ text: string; group?: string }> {
+  const items: Array<{ text: string; group?: string }> = [];
+  const tokenRe = /<(h[3-6]|li)\b[^>]*>/gi;
+  let activeGroup: string | undefined;
+  let match: RegExpExecArray | null;
+  while ((match = tokenRe.exec(fragment)) !== null && items.length < 100) {
+    const tag = match[1].toLowerCase();
+    const startIdx = match.index + match[0].length;
+    const inner = extractBalancedInnerHtml(fragment, tag, startIdx, 4_000);
+    const text = cleanText(inner, false);
+    if (!text) continue;
+    if (tag.startsWith("h")) {
+      const label = sanitizeSectionLabel(text);
+      if (label) activeGroup = label;
+    } else {
+      items.push({ text, ...(activeGroup ? { group: activeGroup } : {}) });
+    }
+  }
+  return items;
+}
+
 function extractFromRecipePluginDom(html: string, pageUrl: string): ParsedRecipeData | null {
   if (!/wprm-recipe-ingredient|tasty-recipes-ingredients|mv-create-ingredients/i.test(html)) {
     return null;
   }
 
-  let rawIngredientLines: string[] = [];
+  let parsedIngredientInputs: Array<{ text: string; group?: string }> = [];
   let rawInstructions: string[] = [];
   let domTitle = "";
 
   // 1. WP Recipe Maker (WPRM)
   if (/wprm-recipe-ingredient/i.test(html)) {
-    rawIngredientLines = extractElementsTextByClass(html, "li", "wprm-recipe-ingredient", false);
-    if (rawIngredientLines.length === 0) {
-      const blocks = extractInnerHtmlBlocksByClass(html, "div|section", "wprm-recipe-ingredients");
-      rawIngredientLines = blocks.flatMap((b) => extractListTagTexts(b, "li", false));
+    const ingGroups = extractInnerHtmlBlocksByClass(html, "div|section", "wprm-recipe-ingredient-group");
+    if (ingGroups.length >= 2) {
+      for (const grpHtml of ingGroups) {
+        const rawHeading =
+          extractElementsTextByClass(grpHtml, "h[2-6]|div|span", "wprm-recipe-group-name", false, 1)[0] ||
+          extractElementsTextByClass(grpHtml, "h[2-6]|div|span", "wprm-recipe-ingredient-group-name", false, 1)[0] ||
+          "";
+        const groupLabel = rawHeading ? sanitizeSectionLabel(rawHeading) : "";
+        const grpItems = extractElementsTextByClass(grpHtml, "li", "wprm-recipe-ingredient", false);
+        for (const text of grpItems) {
+          parsedIngredientInputs.push({ text, ...(groupLabel ? { group: groupLabel } : {}) });
+        }
+      }
+    }
+    if (parsedIngredientInputs.length === 0) {
+      const flatWprm = extractElementsTextByClass(html, "li", "wprm-recipe-ingredient", false);
+      if (flatWprm.length > 0) {
+        parsedIngredientInputs = flatWprm.map((text) => ({ text }));
+      } else {
+        const blocks = extractInnerHtmlBlocksByClass(html, "div|section", "wprm-recipe-ingredients");
+        parsedIngredientInputs = blocks.flatMap((b) => extractGroupedIngredientsFromBlock(b));
+      }
     }
 
-    rawInstructions = extractElementsTextByClass(
-      html,
-      "div|span|p",
-      "wprm-recipe-instruction-text",
-      true
-    );
+    const instGroups = extractInnerHtmlBlocksByClass(html, "div|section", "wprm-recipe-instruction-group");
+    if (instGroups.length >= 2) {
+      const groupedSteps: string[] = [];
+      let namedGroups = 0;
+      for (const grpHtml of instGroups) {
+        const rawHeading =
+          extractElementsTextByClass(grpHtml, "h[2-6]|div|span", "wprm-recipe-group-name", false, 1)[0] ||
+          extractElementsTextByClass(grpHtml, "h[2-6]|div|span", "wprm-recipe-instruction-group-name", false, 1)[0] ||
+          "";
+        const label = rawHeading ? sanitizeSectionLabel(rawHeading) : "";
+        if (label) namedGroups += 1;
+        let grpSteps = extractElementsTextByClass(grpHtml, "div|span|p", "wprm-recipe-instruction-text", true);
+        if (grpSteps.length === 0) {
+          grpSteps = extractElementsTextByClass(grpHtml, "li", "wprm-recipe-instruction", true);
+        }
+        for (const step of grpSteps) {
+          groupedSteps.push(label ? `${label}: ${step}` : step);
+        }
+      }
+      if (namedGroups >= 2 && groupedSteps.length > 0) {
+        rawInstructions = groupedSteps;
+      }
+    }
+
     if (rawInstructions.length === 0) {
-      rawInstructions = extractElementsTextByClass(html, "li", "wprm-recipe-instruction", true);
+      rawInstructions = extractElementsTextByClass(
+        html,
+        "div|span|p",
+        "wprm-recipe-instruction-text",
+        true
+      );
+      if (rawInstructions.length === 0) {
+        rawInstructions = extractElementsTextByClass(html, "li", "wprm-recipe-instruction", true);
+      }
     }
     domTitle = extractElementsTextByClass(html, "h[1-4]|div", "wprm-recipe-name", false, 1)[0] || "";
   }
 
   // 2. Tasty Recipes
   if (
-    (rawIngredientLines.length === 0 || rawInstructions.length === 0) &&
+    (parsedIngredientInputs.length === 0 || rawInstructions.length === 0) &&
     /tasty-recipes-ingredients/i.test(html)
   ) {
     const ingBlocks = extractInnerHtmlBlocksByClass(html, "div|section", "tasty-recipes-ingredients");
     const stepBlocks = extractInnerHtmlBlocksByClass(html, "div|section", "tasty-recipes-instructions");
-    const tastyIngs = ingBlocks.flatMap((b) => extractListTagTexts(b, "li", false));
+    const tastyIngs = ingBlocks.flatMap((b) => extractGroupedIngredientsFromBlock(b));
     let tastySteps = stepBlocks.flatMap((b) => extractListTagTexts(b, "li", true));
     if (tastySteps.length === 0) {
       tastySteps = stepBlocks.flatMap((b) => extractListTagTexts(b, "p", true));
     }
     if (tastyIngs.length > 0 && tastySteps.length > 0) {
-      rawIngredientLines = tastyIngs;
+      parsedIngredientInputs = tastyIngs;
       rawInstructions = tastySteps;
       if (!domTitle) {
         domTitle =
@@ -2081,15 +2401,15 @@ function extractFromRecipePluginDom(html: string, pageUrl: string): ParsedRecipe
 
   // 3. Mediavine Create
   if (
-    (rawIngredientLines.length === 0 || rawInstructions.length === 0) &&
+    (parsedIngredientInputs.length === 0 || rawInstructions.length === 0) &&
     /mv-create-ingredients/i.test(html)
   ) {
     const ingBlocks = extractInnerHtmlBlocksByClass(html, "div|section", "mv-create-ingredients");
     const stepBlocks = extractInnerHtmlBlocksByClass(html, "div|section", "mv-create-instructions");
-    const mvIngs = ingBlocks.flatMap((b) => extractListTagTexts(b, "li", false));
+    const mvIngs = ingBlocks.flatMap((b) => extractGroupedIngredientsFromBlock(b));
     const mvSteps = stepBlocks.flatMap((b) => extractListTagTexts(b, "li", true));
     if (mvIngs.length > 0 && mvSteps.length > 0) {
-      rawIngredientLines = mvIngs;
+      parsedIngredientInputs = mvIngs;
       rawInstructions = mvSteps;
       if (!domTitle) {
         domTitle = extractElementsTextByClass(html, "h[1-4]", "mv-create-title", false, 1)[0] || "";
@@ -2097,7 +2417,13 @@ function extractFromRecipePluginDom(html: string, pageUrl: string): ParsedRecipe
     }
   }
 
-  const ingredients = rawIngredientLines.map(parseIngredientLine).filter((i) => i.name.length > 0);
+  const parsedIngredients = parsedIngredientInputs
+    .map(({ text, group }) => {
+      const ing = parseIngredientLine(text);
+      return group ? { ...ing, group } : ing;
+    })
+    .filter((i) => i.name.length > 0);
+  const ingredients = mergeWprmSourceConversions(html, parsedIngredients);
   const instructions = rawInstructions.map((s) => s.trim()).filter(Boolean);
   if (ingredients.length === 0 || instructions.length === 0) {
     return null;
@@ -2630,7 +2956,8 @@ async function fetchHtmlBounded(
   initialUrl: URL,
   fetchImpl: typeof fetch,
   timeoutMs = FETCH_TIMEOUT_MS,
-  maxRedirects = MAX_REDIRECTS
+  maxRedirects = MAX_REDIRECTS,
+  validateResolvedHost?: (hostname: string) => Promise<{ ok: boolean; error?: string }>
 ): Promise<{
   ok: boolean;
   html?: string;
@@ -2649,6 +2976,17 @@ async function fetchHtmlBounded(
     const visited = new Set<string>([currentUrl.toString()]);
 
     for (let hop = 0; hop <= safeMaxRedirects; hop++) {
+      if (validateResolvedHost) {
+        const dnsCheck = await validateResolvedHost(currentUrl.hostname);
+        if (!dnsCheck.ok) {
+          return {
+            ok: false,
+            status: 400,
+            error: dnsCheck.error || "Private or local network URLs cannot be imported.",
+          };
+        }
+      }
+
       let response: Response;
       try {
         response = await fetchImpl(currentUrl.toString(), {
@@ -2823,7 +3161,8 @@ export async function parseRecipeFromUrl(
     validated.url,
     fetchImpl,
     options.timeoutMs,
-    options.maxRedirects
+    options.maxRedirects,
+    options.validateResolvedHost
   );
 
   if (fetched.ok) {

@@ -18,7 +18,7 @@
   --secondary: #F1E9DC;
   --secondary-foreground: #2C211A;
   --muted: #EFE6D8;
-  --muted-foreground: #736355;
+  --muted-foreground: #655649;
   --accent: #EFE6D8;
   --accent-foreground: #231A14;
   --destructive: #B4382B;
@@ -108,7 +108,7 @@
   --color-neutral-200: #e5d9c7;
   --color-neutral-300: #d1c0a8;
   --color-neutral-400: #a89684;
-  --color-neutral-500: #736355;
+  --color-neutral-500: #655649;
   --color-neutral-600: #56483d;
   --color-neutral-700: #3c3129;
   --color-neutral-800: #261e18;
@@ -145,7 +145,6 @@ body {
   color: var(--foreground);
   margin: 0;
   padding: 0;
-  padding-bottom: env(safe-area-inset-bottom, 0px);
   min-height: 100svh;
   overscroll-behavior-y: none;
   -webkit-tap-highlight-color: transparent;
@@ -169,6 +168,36 @@ body {
 @utility px-safe {
   padding-left: env(safe-area-inset-left, 0px);
   padding-right: env(safe-area-inset-right, 0px);
+}
+
+@utility px-safe-2 {
+  padding-left: max(0.5rem, env(safe-area-inset-left, 0px));
+  padding-right: max(0.5rem, env(safe-area-inset-right, 0px));
+}
+
+@utility px-safe-3 {
+  padding-left: max(0.75rem, env(safe-area-inset-left, 0px));
+  padding-right: max(0.75rem, env(safe-area-inset-right, 0px));
+}
+
+@utility px-safe-4 {
+  padding-left: max(1rem, env(safe-area-inset-left, 0px));
+  padding-right: max(1rem, env(safe-area-inset-right, 0px));
+}
+
+@utility px-safe-5 {
+  padding-left: max(1.25rem, env(safe-area-inset-left, 0px));
+  padding-right: max(1.25rem, env(safe-area-inset-right, 0px));
+}
+
+@utility px-safe-6 {
+  padding-left: max(1.5rem, env(safe-area-inset-left, 0px));
+  padding-right: max(1.5rem, env(safe-area-inset-right, 0px));
+}
+
+@utility px-safe-8 {
+  padding-left: max(2rem, env(safe-area-inset-left, 0px));
+  padding-right: max(2rem, env(safe-area-inset-right, 0px));
 }
 
 /* Subtle custom scrollbars */
@@ -198,9 +227,13 @@ body {
   background-color: var(--muted-foreground);
 }
 
-/* Clean modern gradient surfaces for photo-less recipe covers */
+/* Clean modern gradient surfaces for photo-less recipe covers (GPU-cheap radial-gradient, zero blur layers) */
 .recipe-cover-surface {
-  background: var(--ri-light-base);
+  background:
+    radial-gradient(circle at 18% 18%, var(--ri-light-orb1, transparent), transparent 60%),
+    radial-gradient(circle at 84% 82%, var(--ri-light-orb2, transparent), transparent 60%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.03) 0%, rgba(0, 0, 0, 0.14) 100%),
+    var(--ri-light-base);
   color: var(--ri-light-icon);
 }
 
@@ -229,11 +262,22 @@ body {
 /* Defer layout/paint strictly for below-the-fold recipe cards */
 .recipe-card-deferred {
   content-visibility: auto;
-  contain-intrinsic-size: auto none auto 320px;
+  contain-intrinsic-size: none auto 320px;
 }
 
 .recipe-list-deferred {
   content-visibility: auto;
-  contain-intrinsic-size: auto none auto 76px;
+  contain-intrinsic-size: none auto 76px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 

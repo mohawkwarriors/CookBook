@@ -19,10 +19,65 @@ export function slugifyTitle(title: string): string {
   return normalized || "recipe";
 }
 
+function buildRecipeSlugMapByRef(recipes: Recipe[]): Map<Recipe, string> {
+  const byRef = new Map<Recipe, string>();
+  const claimed = new Set<string>();
+
+  for (const r of recipes) {
+    if (typeof r.slug === "string" && r.slug.trim()) {
+      const s = r.slug.trim().toLowerCase();
+      byRef.set(r, s);
+      claimed.add(s);
+    }
+    if (Array.isArray(r.previousSlugs)) {
+      for (const prev of r.previousSlugs) {
+        if (typeof prev === "string" && prev.trim()) {
+          claimed.add(prev.trim().toLowerCase());
+        }
+      }
+    }
+  }
+
+  for (const r of recipes) {
+    if (byRef.has(r)) continue;
+    const base = slugifyTitle(r.title);
+    if (!claimed.has(base)) {
+      byRef.set(r, base);
+      claimed.add(base);
+    } else {
+      let suffix = 2;
+      while (claimed.has(`${base}-${suffix}`)) {
+        suffix += 1;
+      }
+      const candidate = `${base}-${suffix}`;
+      byRef.set(r, candidate);
+      claimed.add(candidate);
+    }
+  }
+
+  return byRef;
+}
+
+/**
+ * Builds an O(N) collision-free map of `recipe.id -> canonical slug` across the
+ * full recipe list, reserving stored slugs, `previousSlugs`, and earlier computed
+ * fallback slugs so UI links and `findRecipeBySlugOrId` always agree.
+ */
+export function buildRecipeSlugMap(recipes: Recipe[]): Map<string, string> {
+  const byRef = buildRecipeSlugMapByRef(recipes);
+  const byId = new Map<string, string>();
+  for (const [recipe, slug] of byRef.entries()) {
+    if (recipe.id) {
+      byId.set(recipe.id, slug);
+    }
+  }
+  return byId;
+}
+
 /**
  * Returns the canonical URL slug for a recipe.
  * Uses the persisted `recipe.slug` when present; otherwise computes a deterministic
- * fallback slug (disambiguating duplicate titles across legacy docs in order).
+ * collision-free fallback slug across `allRecipes`.
  */
 export function getRecipeSlug(recipe: Recipe, allRecipes?: Recipe[]): string {
   const stored = typeof recipe.slug === "string" ? recipe.slug.trim().toLowerCase() : "";
@@ -31,42 +86,33 @@ export function getRecipeSlug(recipe: Recipe, allRecipes?: Recipe[]): string {
   const base = slugifyTitle(recipe.title);
   if (!allRecipes || allRecipes.length === 0) return base;
 
-  // Count how many earlier recipes (or stored slugs) claim this same base slug
-  const storedSet = new Set<string>();
-  for (const r of allRecipes) {
-    if (r === recipe || (recipe.id && r.id === recipe.id)) continue;
-    if (typeof r.slug === "string" && r.slug.trim()) {
-      storedSet.add(r.slug.trim().toLowerCase());
+  const byRef = buildRecipeSlugMapByRef(allRecipes);
+  const direct = byRef.get(recipe);
+  if (direct) return direct;
+
+  if (recipe.id) {
+    for (const [r, slug] of byRef.entries()) {
+      if (r.id === recipe.id) return slug;
     }
+  }
+
+  const claimed = new Set<string>(byRef.values());
+  for (const r of allRecipes) {
     if (Array.isArray(r.previousSlugs)) {
       for (const prev of r.previousSlugs) {
         if (typeof prev === "string" && prev.trim()) {
-          storedSet.add(prev.trim().toLowerCase());
+          claimed.add(prev.trim().toLowerCase());
         }
       }
     }
   }
 
-  let duplicateRank = 0;
-  for (const r of allRecipes) {
-    if (r === recipe || (recipe.id && r.id === recipe.id)) break;
-    const rStored = typeof r.slug === "string" ? r.slug.trim().toLowerCase() : "";
-    if (!rStored && slugifyTitle(r.title) === base) {
-      duplicateRank += 1;
-    }
-  }
-
-  if (duplicateRank === 0 && !storedSet.has(base)) {
-    return base;
-  }
-
-  let suffix = duplicateRank === 0 ? 2 : duplicateRank + 1;
-  let candidate = `${base}-${suffix}`;
-  while (storedSet.has(candidate)) {
+  if (!claimed.has(base)) return base;
+  let suffix = 2;
+  while (claimed.has(`${base}-${suffix}`)) {
     suffix += 1;
-    candidate = `${base}-${suffix}`;
   }
-  return candidate;
+  return `${base}-${suffix}`;
 }
 
 export interface SlugCandidateItem {
@@ -170,13 +216,63 @@ export function findRecipeBySlugOrId(
     }
   }
 
+  const slugByRef = buildRecipeSlugMapByRef(recipes);
   for (const recipe of recipes) {
-    if (getRecipeSlug(recipe, recipes) === lower) {
+    if (slugByRef.get(recipe) === lower) {
       return { recipe, matchedBy: "computed" };
     }
   }
 
   return null;
+}
+
+function buildCollectionSlugMapByRef(
+  collections: RecipeCollection[]
+): Map<RecipeCollection, string> {
+  const byRef = new Map<RecipeCollection, string>();
+  const claimed = new Set<string>();
+
+  for (const col of collections) {
+    if (typeof col.slug === "string" && col.slug.trim()) {
+      const s = col.slug.trim().toLowerCase();
+      byRef.set(col, s);
+      claimed.add(s);
+    }
+  }
+
+  for (const col of collections) {
+    if (byRef.has(col)) continue;
+    const base = slugifyTitle(col.name);
+    if (!claimed.has(base)) {
+      byRef.set(col, base);
+      claimed.add(base);
+    } else {
+      let suffix = 2;
+      while (claimed.has(`${base}-${suffix}`)) {
+        suffix += 1;
+      }
+      const candidate = `${base}-${suffix}`;
+      byRef.set(col, candidate);
+      claimed.add(candidate);
+    }
+  }
+
+  return byRef;
+}
+
+/**
+ * Builds an O(N) collision-free map of `collection.id -> canonical slug` across
+ * all collections, reserving stored slugs before assigning computed fallbacks.
+ */
+export function buildCollectionSlugMap(collections: RecipeCollection[]): Map<string, string> {
+  const byRef = buildCollectionSlugMapByRef(collections);
+  const byId = new Map<string, string>();
+  for (const [col, slug] of byRef.entries()) {
+    if (col.id) {
+      byId.set(col.id, slug);
+    }
+  }
+  return byId;
 }
 
 export function getCollectionSlug(
@@ -190,16 +286,23 @@ export function getCollectionSlug(
   const base = slugifyTitle(collection.name);
   if (!allCollections || allCollections.length === 0) return base;
 
-  let duplicateRank = 0;
-  for (const col of allCollections) {
-    if (col === collection || col.id === collection.id) break;
-    const cStored = typeof col.slug === "string" ? col.slug.trim().toLowerCase() : "";
-    if (!cStored && slugifyTitle(col.name) === base) {
-      duplicateRank += 1;
+  const byRef = buildCollectionSlugMapByRef(allCollections);
+  const direct = byRef.get(collection);
+  if (direct) return direct;
+
+  if (collection.id) {
+    for (const [col, slug] of byRef.entries()) {
+      if (col.id === collection.id) return slug;
     }
   }
 
-  return duplicateRank === 0 ? base : `${base}-${duplicateRank + 1}`;
+  const claimed = new Set<string>(byRef.values());
+  if (!claimed.has(base)) return base;
+  let suffix = 2;
+  while (claimed.has(`${base}-${suffix}`)) {
+    suffix += 1;
+  }
+  return `${base}-${suffix}`;
 }
 
 export function findCollectionBySlugOrId(
@@ -222,8 +325,9 @@ export function findCollectionBySlugOrId(
     }
   }
 
+  const slugByRef = buildCollectionSlugMapByRef(collections);
   for (const col of collections) {
-    if (getCollectionSlug(col, collections) === lower) {
+    if (slugByRef.get(col) === lower) {
       return col;
     }
   }

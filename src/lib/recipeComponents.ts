@@ -50,25 +50,40 @@ export interface ParsedRecipeIngredients {
   groupTitleByIndex: Map<number, string>;
 }
 
-const STEP_PREFIX_RE = /^([A-Z][A-Za-z0-9 &/'-]{1,32}):\s+(.+)$/s;
-const ING_PREFIX_RE = /^([A-Za-z][A-Za-z0-9 &/'-]{1,32}):\s+(.+)$/s;
+const STEP_PREFIX_RE = /^([\p{Lu}][\p{L}\p{N} &/'-]{1,32}):\s+(.+)$/su;
+const ING_PREFIX_RE = /^([\p{L}][\p{L}\p{N} &/'-]{1,32}):\s+(.+)$/su;
 const NON_COMPONENT_PREFIX_RE =
-  /^(?:step\s*\d+|note|notes|tip|tips|pro\s*tip|optional|warning|caution|important|chef'?s?\s*note|serving\s*tip)$/i;
+  /^(?:step\s*\d+|note|notes|tip|tips|pro\s*tip|optional|warning|caution|important|chef'?s?\s*(?:note|tip)|baker'?s?\s*note|kitchen\s*tip|serving\s*(?:tip|suggestion|note)?|to\s+serve|make[- ]ahead|storage|to\s+store|for\s+best\s+results|temperature\s+check|alternative(?:\s+method)?|variations?|substitutions?|prep\s+note|timing\s+note)$/i;
 
 const TRAILING_PAREN_RE = /^(.+?)\s*\(([^()]+)\)\s*$/;
 const NON_GROUP_PAREN_RE =
-  /^(?:optional|to taste|divided|plus extra.*|as needed|drained|rinsed|drained and rinsed|peeled|chopped|finely chopped|diced|sliced|minced|beaten|melted|softened|room temperature|fresh|dried|thawed|cooked|uncooked|cubed|grated|shredded|crushed|halved|quartered|trimmed|seeded|cored|pitted|packed|sifted|warm|cold|hot|chilled|boiling|large|medium|small)$/i;
+  /^(?:optional|to taste|or to taste|divided|plus extra.*|plus more.*|or more.*|as needed|drained|rinsed|drained and rinsed|peeled|peeled and deveined|chopped|finely chopped|roughly chopped|coarsely chopped|diced|finely diced|sliced|thinly sliced|thickly sliced|minced|beaten|lightly beaten|well beaten|melted|softened|room temperature|at room temperature|room temp|at room temp|fresh|freshly grated|freshly ground|freshly squeezed|dried|thawed|cooked|uncooked|cubed|grated|shredded|crushed|halved|quartered|trimmed|seeded|cored|pitted|packed|sifted|warm|warmed|cold|hot|chilled|boiling|large|medium|small|unbleached|organic|unsalted|salted|boneless|skinless|boneless skinless|for serving|such as .*|like .*|e\.g\..*|about .*|approx.*)$/i;
 
-function normalizeKey(label: string): string {
-  return label
+/**
+ * Normalizes a chapter or ingredient-group label into a canonical lookup key,
+ * stripping diacritics, leading "for (the) ", and extraneous punctuation so
+ * "For the Frosting" matches chapter "Frosting".
+ */
+export function normalizeComponentKey(label: string): string {
+  return (label || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
     .trim()
     .toLowerCase()
-    .replace(/^for\s+the\s+/i, "")
-    .replace(/\s+/g, " ");
+    .replace(/^for\s+(?:the\s+)?/i, "")
+    .replace(/[^a-z0-9\s]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function normalizeKey(label: string): string {
+  return normalizeComponentKey(label);
 }
 
 function slugify(label: string): string {
   return label
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
@@ -323,6 +338,16 @@ export function parseIngredientGroups(
       };
     }
 
+    if (activeHeaderTag) {
+      return {
+        ing,
+        idx,
+        isHeaderRow: false,
+        isExplicitSection: true,
+        extracted: { cleanName: ing.name.trim(), tag: activeHeaderTag },
+      };
+    }
+
     const trailing = extractTrailingGroupTag(ing.name);
     if (trailing) {
       return {
@@ -331,16 +356,6 @@ export function parseIngredientGroups(
         isHeaderRow: false,
         isExplicitSection: false,
         extracted: trailing,
-      };
-    }
-
-    if (activeHeaderTag) {
-      return {
-        ing,
-        idx,
-        isHeaderRow: false,
-        isExplicitSection: true,
-        extracted: { cleanName: ing.name.trim(), tag: activeHeaderTag },
       };
     }
 

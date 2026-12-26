@@ -17,13 +17,15 @@ const PARALLEL_PREFIXES = [
   "in parallel",
   "separately",
   "at the same time",
-  "for the ",
-  "to make the ",
-  "prepare the ",
 ];
+
+// Finishing phrases like "While the cake is still warm, poke holes..." are sequential, not concurrent.
+const SEQUENTIAL_WHILE_RE =
+  /^while\s+(?:still\s+|the\s+\w+(?:\s+\w+)?\s+(?:is|are)\s+(?:still\s+)?(?:warm|hot|chilled|cool|cold|resting|cooling)|warm|hot)\b/i;
 
 export function isParallelStepText(step: string): boolean {
   const lowerStep = step.toLowerCase().trim();
+  if (SEQUENTIAL_WHILE_RE.test(lowerStep)) return false;
   return PARALLEL_PREFIXES.some((prefix) => lowerStep.startsWith(prefix));
 }
 
@@ -228,13 +230,14 @@ function stripStorageClauses(text: string): string {
   for (const seg of segments) {
     const lower = seg.toLowerCase();
     const isStorageLine =
-      /\b(?:store|leftovers?|keeps?|shelf life|reheat(?:ing)?)\b/.test(lower) &&
-      /\b(?:day|days|week|weeks|month|months)\b/.test(lower);
+      /\b(?:store|leftovers?|keeps?|shelf life|reheat(?:ing)?|will\s+last|lasts?(?:\s+up\s+to)?|stays?\s+fresh|freezes?\s+well)\b/.test(
+        lower
+      ) && /\b(?:hour|hours|hr|hrs|day|days|week|weeks|month|months)\b/.test(lower);
     if (isStorageLine) continue;
 
     // Also strip inline trailing storage clauses after semicolon/comma
     const cleaned = seg.replace(
-      /(?:[;,]\s*|\band\s+)(?:store|keeps?|leftovers?)\b[^.!?\n]*\b(?:day|days|week|weeks|month|months)\b[^.!?\n]*/gi,
+      /(?:[;,]\s*|\band\s+)(?:store|keeps?|leftovers?|will\s+last|lasts?)\b[^.!?\n]*\b(?:day|days|week|weeks|month|months)\b[^.!?\n]*/gi,
       ""
     );
     kept.push(cleaned);
@@ -281,24 +284,40 @@ function classifyStepPhase(text: string, isOvernight: boolean): { phase: StepPha
   return { phase: "active", isPassive: false };
 }
 
-const NUMERIC_TOKEN = "(?:\\d+\\s+\\d+/\\d+|\\d+/\\d+|\\d+(?:\\.\\d+)?)";
+const NUMERIC_TOKEN = "(?:\\d+\\s*-\\s*\\d+/\\d+|\\d+\\s+\\d+/\\d+|\\d+/\\d+|\\d+(?:\\.\\d+)?)";
 const WORD_NUM_TOKEN =
   "(?:half an|half a|half|an|a|one|two|three|four|five|six|seven|eight|nine|ten|twelve|fifteen|twenty|thirty|forty-five|forty five|forty|sixty)";
 const NUM_PATTERN = `(?:${NUMERIC_TOKEN}|${WORD_NUM_TOKEN})`;
 const EXTRA_MODIFIER = "(?:(?:more|additional|extra)\\s+)?";
 const UNIT_PATTERN = "(?:days?|hours?|hrs?|hr|minutes?|mins?|min|seconds?|secs?|sec)";
 
-// Matches ranges like "15 to 20 minutes", "3-4 mins", "1.5 to 2 hours", compact "30min",
-// "10 more minutes", or word numbers ("an hour"), plus optional "per side" / "on each side".
+// Matches ranges ("15 to 20 minutes", "3-4 mins", "1-1/2 to 2 hours"), hyphenated adjectives
+// ("10-minute rest"), compact ("1h 30m", "30min"), "10 more minutes", or word numbers ("an hour").
 const DURATION_EXPR_RE = new RegExp(
-  `\\b(?:(${NUMERIC_TOKEN})(?:\\s*(?:to|-|–|—)\\s*(${NUM_PATTERN}))?\\s*${EXTRA_MODIFIER}(${UNIT_PATTERN})|(${WORD_NUM_TOKEN})(?:\\s*(?:to|-|–|—)\\s*(${NUM_PATTERN}))?\\s+${EXTRA_MODIFIER}(${UNIT_PATTERN}))\\b(?:\\s*(?:per side|on each side|each side))?`,
+  `(?<![\\d./a-zA-Z])(?:(${NUMERIC_TOKEN})(?:\\s*(?:to|-|–|—)\\s*(${NUM_PATTERN}))?(?:\\s*-\\s*|\\s*)${EXTRA_MODIFIER}(${UNIT_PATTERN})|(${WORD_NUM_TOKEN})(?:\\s*(?:to|-|–|—)\\s*(${NUM_PATTERN}))?\\s+${EXTRA_MODIFIER}(${UNIT_PATTERN})|(\\d+(?:\\.\\d+)?)\\s*(h|m|s))(?![a-zA-Z])(?:\\s*(?:per side|on each side|each side))?`,
   "gi"
 );
 
+function combineRangeMinutes(minMinutes: number, maxMinutes: number): number {
+  if (maxMinutes < minMinutes) return minMinutes;
+  if (maxMinutes - minMinutes <= 30) {
+    return maxMinutes;
+  }
+  return Math.round((minMinutes + maxMinutes) / 2);
+}
+
 export function parseStepDuration(text: string): ParsedStepDuration {
   const cleaned = normalizeUnicodeFractions(stripStorageClauses(text));
-  let totalMinutes = 0;
-  let foundExplicit = false;
+
+  interface SchedAtom {
+    start: number;
+    end: number;
+    minutes: number;
+    factor: number;
+    isAlternative: boolean;
+  }
+
+  const atoms: SchedAtom[] = [];
   let foundHourOrDay = false;
 
   DURATION_EXPR_RE.lastIndex = 0;
@@ -306,12 +325,26 @@ export function parseStepDuration(text: string): ParsedStepDuration {
 
   while ((match = DURATION_EXPR_RE.exec(cleaned)) !== null) {
     const fullMatch = match[0];
-    const rawMin = match[1] ?? match[4] ?? "";
+    const rawMin = match[1] ?? match[4] ?? match[7] ?? "";
     const rawMax = match[2] ?? match[5];
-    const unitRaw = match[3] ?? match[6] ?? "";
+    const unitRaw = match[3] ?? match[6] ?? match[8] ?? "";
+    const isCompact = Boolean(match[8]);
 
-    const minVal = parseNumericToken(rawMin);
-    const maxVal = rawMax ? parseNumericToken(rawMax) : null;
+    // Guard compact single-letter "m" against non-time usage
+    if (isCompact && unitRaw.toLowerCase() === "m") {
+      const beforeSlice = cleaned.slice(Math.max(0, match.index - 16), match.index);
+      const afterSlice = cleaned.slice(match.index + fullMatch.length, match.index + fullMatch.length + 8);
+      const hasTimeContext =
+        /\b(?:for|about|approx\.?|~|every|another|in|after)\s*$/i.test(beforeSlice) ||
+        /\d\s*h\s*$/i.test(beforeSlice) ||
+        /^\s*\d+\s*s\b/i.test(afterSlice);
+      if (!hasTimeContext) continue;
+    }
+
+    const minVal = parseNumericToken(rawMin.replace(/^(\d+)\s*-\s*(\d+\/\d+)$/, "$1 $2"));
+    const maxVal = rawMax
+      ? parseNumericToken(rawMax.replace(/^(\d+)\s*-\s*(\d+\/\d+)$/, "$1 $2"))
+      : null;
     if (minVal === null) continue;
 
     // Guard against ordinal idiom false positives like "add a second layer" or "a second baking sheet"
@@ -319,39 +352,112 @@ export function parseStepDuration(text: string): ParsedStepDuration {
       continue;
     }
 
-    // Guard against false-positive "a minute" in non-time idioms? Still safe, and ignore "0"
     const factor = unitToMinutesFactor(unitRaw);
     if (factor >= 60) {
       foundHourOrDay = true;
     }
 
-    let minutes: number;
-    if (maxVal !== null && maxVal >= minVal) {
-      const minMinutes = minVal * factor;
-      const maxMinutes = maxVal * factor;
-      if (maxMinutes - minMinutes <= 30) {
-        minutes = maxMinutes;
-      } else {
-        minutes = Math.round((minMinutes + maxMinutes) / 2);
-      }
-    } else {
-      minutes = minVal * factor;
-    }
+    let minutes =
+      maxVal !== null && maxVal >= minVal
+        ? combineRangeMinutes(minVal * factor, maxVal * factor)
+        : minVal * factor;
 
     if (/(?:per side|on each side|each side)\s*$/i.test(fullMatch)) {
       minutes *= 2;
     }
 
     if (minutes > 0) {
-      totalMinutes += minutes;
-      foundExplicit = true;
+      atoms.push({
+        start: match.index,
+        end: match.index + fullMatch.length,
+        minutes,
+        factor,
+        isAlternative: false,
+      });
     }
   }
+
+  // Merge cross-unit ranges ("45 minutes to 1 hour", "1 hour to 1 hour 15 minutes")
+  // and avoid double-counting "or" alternatives ("25 minutes (or 35 minutes for a darker crust)").
+  const merged: Array<{ start: number; end: number; minutes: number; minFactor: number }> = [];
+  for (let i = 0; i < atoms.length; i++) {
+    const atom = atoms[i];
+    if (merged.length === 0) {
+      merged.push({
+        start: atom.start,
+        end: atom.end,
+        minutes: atom.minutes,
+        minFactor: atom.factor,
+      });
+      continue;
+    }
+
+    const prev = merged[merged.length - 1];
+    const gap = cleaned.slice(prev.end, atom.start);
+
+    // Cross-unit range: "45 minutes to 1 hour", "30 seconds to 1 minute", "1 hour to 1 hour 15 minutes"
+    if (/^\s*(?:[-–—]|to)\s*$/i.test(gap)) {
+      let upperMinutes = atom.minutes;
+      let endIdx = atom.end;
+      // Consume compound upper bound like "to 1 hour 15 minutes"
+      while (i + 1 < atoms.length) {
+        const nextAtom = atoms[i + 1];
+        const nextGap = cleaned.slice(endIdx, nextAtom.start);
+        if (
+          nextAtom.factor < atom.factor &&
+          /^(?:\s*|\s*,\s*|\s+and\s+)$/i.test(nextGap)
+        ) {
+          upperMinutes += nextAtom.minutes;
+          endIdx = nextAtom.end;
+          i += 1;
+        } else {
+          break;
+        }
+      }
+      prev.minutes = combineRangeMinutes(prev.minutes, upperMinutes);
+      prev.end = endIdx;
+      prev.minFactor = Math.min(prev.minFactor, atom.factor);
+      continue;
+    }
+
+    // Contiguous compound duration: "1 hour 30 minutes", "1h 30m"
+    if (
+      atom.factor < prev.minFactor &&
+      /^(?:\s*|\s*,\s*|\s+and\s+|\s*\+\s*)$/i.test(gap)
+    ) {
+      prev.minutes += atom.minutes;
+      prev.end = atom.end;
+      prev.minFactor = atom.factor;
+      continue;
+    }
+
+    // "or" alternative clause within the same sentence: do NOT sum both options
+    // e.g. "Bake for 25 minutes (or 35 minutes for a darker crust)", "15 minutes on high, or 30 minutes on medium"
+    if (!/[.!?\n]/.test(gap) && /\bor\b/i.test(gap)) {
+      prev.minutes = combineRangeMinutes(prev.minutes, Math.max(prev.minutes, atom.minutes));
+      prev.end = atom.end;
+      continue;
+    }
+
+    merged.push({
+      start: atom.start,
+      end: atom.end,
+      minutes: atom.minutes,
+      minFactor: atom.factor,
+    });
+  }
+
+  let totalMinutes = merged.reduce((sum, item) => sum + item.minutes, 0);
+  let foundExplicit = merged.length > 0;
 
   const mentionsOvernight = /\bovernight\b/i.test(cleaned);
   let isOvernightEstimate = false;
 
-  if (!foundHourOrDay && mentionsOvernight) {
+  // Treat ", or (ideally) overnight" after an explicit duration as an alternative, not additive!
+  const isOrOvernightAlternative =
+    foundExplicit && /(?:\bor\b(?:\s+(?:up\s+to|ideally|even|preferably))?\s+overnight\b)/i.test(cleaned);
+
+  if (!foundHourOrDay && mentionsOvernight && !isOrOvernightAlternative) {
     totalMinutes += 480;
     foundExplicit = true;
     isOvernightEstimate = true;
@@ -663,6 +769,12 @@ export function getLocalDayDiff(date: Date, referenceNow: Date): number {
   return Math.round((targetMidnight.getTime() - nowMidnight.getTime()) / 86_400_000);
 }
 
+const SCHEDULER_WEEKDAY_FORMATTER = new Intl.DateTimeFormat(undefined, { weekday: "short" });
+const SCHEDULER_CLOCK_FORMATTER = new Intl.DateTimeFormat(undefined, {
+  hour: "numeric",
+  minute: "2-digit",
+});
+
 export function getDayLabel(date: Date, referenceNow: Date): string {
   const diffDays = getLocalDayDiff(date, referenceNow);
 
@@ -670,14 +782,11 @@ export function getDayLabel(date: Date, referenceNow: Date): string {
   if (diffDays === 1) return "Tomorrow";
   if (diffDays === -1) return "Yesterday";
 
-  return new Intl.DateTimeFormat(undefined, { weekday: "short" }).format(date);
+  return SCHEDULER_WEEKDAY_FORMATTER.format(date);
 }
 
 export function formatClockTime(date: Date): string {
-  return new Intl.DateTimeFormat(undefined, {
-    hour: "numeric",
-    minute: "2-digit",
-  }).format(date);
+  return SCHEDULER_CLOCK_FORMATTER.format(date);
 }
 
 export function formatDurationShort(minutes: number): string {

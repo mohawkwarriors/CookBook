@@ -3,6 +3,7 @@ import { Recipe } from "../types";
 export const STARTER_RECIPES: Recipe[] = [
   {
     "id": "01-aloo-cutlets",
+    "slug": "aloo-cutlets",
     "cuisine": "Desi",
     "notes": "Yields approximately 18 to 22 cutlets.\nUse chaat masala generously so it is the dominant flavor among the spices.\nFreeze shaped patties on a tray first, then transfer to a freezer bag for quick snacks anytime.\nServe warm with green chutney or ketchup.",
     "nutrition": {
@@ -11,7 +12,7 @@ export const STARTER_RECIPES: Recipe[] = [
       "protein": 6,
       "carbs": 30
     },
-    "cookingTime": 35,
+    "cookingTime": 65,
     "description": "Crispy, golden South Asian spiced potato patties infused with fresh mint, cilantro, green chili, and tangy chaat masala, coated in egg and breadcrumbs.",
     "instructions": [
       "Peel and wash the potatoes, place them in a pot of salted water, and boil for 15 to 20 minutes until fork-tender.",
@@ -100,6 +101,7 @@ export const STARTER_RECIPES: Recipe[] = [
   },
   {
     "id": "03-aush",
+    "slug": "aush",
     "instructions": [
       "Meat Sauce: Heat 2 tablespoons of olive oil in a large pot over medium heat and sauté the finely chopped onion for 5 minutes until translucent.",
       "Meat Sauce: Stir in the ginger-garlic paste, ground coriander, turmeric, and paprika, and cook for 1 minute until fragrant.",
@@ -108,12 +110,12 @@ export const STARTER_RECIPES: Recipe[] = [
       "Meat Sauce: Stir in the canned diced tomatoes and a splash of water, simmer for 8 to 10 minutes until the tomatoes reduce, then set the meat sauce aside.",
       "Noodle Broth: Bring a separate large pot of water to a boil, add the spaghetti noodles, reduce the heat, and simmer for 10 to 12 minutes until tender; do not strain, as the starchy water becomes the soup base.",
       "Noodle Broth: Pour the vegetable broth into the noodle pot, add the kidney beans and chickpeas, and bring to a boil.",
-      "Meanwhile, combine the yogurt, lemon juice, dill, dried mint, minced garlic, and salt in a separate bowl to make the yogurt sauce.",
+      "Yogurt Sauce: Meanwhile, combine the yogurt, lemon juice, dill, dried mint, minced garlic, and salt in a separate bowl to make the yogurt sauce.",
       "Assembly: Stir the chopped spinach, cilantro, and dill into the soup broth and cook for 2 to 3 minutes.",
       "Assembly: Slowly stir most of the yogurt sauce into the soup broth, reserving a small portion for topping, and simmer for 2 minutes until the noodles are fully cooked and the broth is smooth.",
       "Assembly: Fold the reserved meat sauce into the soup and simmer for 1 to 2 minutes to blend the flavors.",
       "Hot Garlic Oil: Heat 3 tablespoons of olive oil in a small pan over medium heat, fry the thinly sliced garlic for 1 to 2 minutes until golden and fragrant, remove from heat, and stir the infused garlic oil into the soup.",
-      "Ladle the hot soup into bowls, spoon the reserved yogurt sauce on top, and garnish with crushed dried mint and red pepper flakes."
+      "Assembly: Ladle the hot soup into bowls, spoon the reserved yogurt sauce on top, and garnish with crushed dried mint and red pepper flakes."
     ],
     "cookingTime": 45,
     "servings": 6,
@@ -187,17 +189,17 @@ export const STARTER_RECIPES: Recipe[] = [
         "gramAmount": 960
       },
       {
-        "name": "Kidney Beans, Drained (Soup)",
+        "name": "Kidney Beans (15 oz), Drained (Soup)",
         "amount": 1,
         "unit": "can"
       },
       {
-        "name": "Chickpeas, Drained (Soup)",
+        "name": "Chickpeas (15 oz), Drained (Soup)",
         "amount": 1,
         "unit": "can"
       },
       {
-        "name": "Diced Tomatoes (Soup)",
+        "name": "Diced Tomatoes (14.5 oz) (Soup)",
         "amount": 1,
         "unit": "can"
       },
@@ -290,13 +292,14 @@ export const STARTER_RECIPES: Recipe[] = [
       }
     ],
     "sourceUrl": "",
-    "cuisine": "Persian",
+    "cuisine": "Middle Eastern",
     "createdAt": "2026-11-23T11:58:00.000Z",
     "title": "Aush",
     "defaultUnitSystem": "volume"
   },
   {
     "id": "05-baked-sweet-potato-fries",
+    "slug": "baked-sweet-potato-fries",
     "servings": 4,
     "nutrition": {
       "carbs": 47,
@@ -369,6 +372,7 @@ export const STARTER_RECIPES: Recipe[] = [
   },
   {
     "id": "18-chicken-biryani",
+    "slug": "chicken-biryani",
     "servings": 8,
     "ingredients": [
       {
@@ -511,12 +515,13 @@ export const STARTER_RECIPES: Recipe[] = [
       "Seal the foil tray tightly with aluminum foil, bake at 450°F (230°C) for 40 minutes, then turn off the oven and leave the tray inside for 10 minutes to steam before serving."
     ],
     "title": "Chicken Biryani",
-    "cookingTime": 90,
+    "cookingTime": 115,
     "createdAt": "2026-11-23T11:43:00.000Z",
     "defaultUnitSystem": "volume"
   },
   {
     "id": "35-easy-smooth-hummus",
+    "slug": "easy-smooth-hummus",
     "cookingTime": 10,
     "nutrition": {
       "calories": 165,
@@ -598,6 +603,7 @@ export const STARTER_RECIPES: Recipe[] = [
   },
   {
     "id": "68-persian-saffron-chicken-skewers",
+    "slug": "persian-saffron-chicken-skewers",
     "title": "Persian Saffron Chicken Skewers",
     "createdAt": "2026-11-23T10:53:00.000Z",
     "mealType": "Main",
@@ -615,9 +621,15 @@ export const STARTER_RECIPES: Recipe[] = [
         "unit": "whole"
       },
       {
-        "name": "Saffron Threads, Bloomed in Warm Water",
+        "name": "Saffron Threads",
         "amount": 1,
         "unit": "pinch"
+      },
+      {
+        "name": "Warm Water (for Blooming Saffron)",
+        "amount": 2,
+        "unit": "tbsp",
+        "gramAmount": 30
       },
       {
         "name": "Red Onion, Quartered",
@@ -638,7 +650,7 @@ export const STARTER_RECIPES: Recipe[] = [
     "sourceUrl": "",
     "notes": "Family recipe from Nilo Khala.\nServe with saffron rice: prepare regular rice in a rice cooker and simply add bloomed saffron water to the cooking water.\nBlending the red onion rather than chopping it tenderizes the chicken thighs quickly and evenly.",
     "servings": 4,
-    "cookingTime": 45,
+    "cookingTime": 180,
     "instructions": [
       "Bloom the pinch of saffron threads in 2 tablespoons of warm water for 10 minutes until deeply golden and fragrant.",
       "Blend the quartered red onion until smooth and pureed.",
@@ -658,6 +670,7 @@ export const STARTER_RECIPES: Recipe[] = [
   },
   {
     "id": "79-tres-leches-cake",
+    "slug": "tres-leches-cake",
     "mealType": "Dessert",
     "imageUrl": "",
     "description": "Feather-light Mexican sponge cake drenched in a luscious three-milk mixture of sweetened condensed, evaporated, and whole milk, chilled until saturated and crowned with clouds of fresh whipped cream.",
@@ -668,16 +681,16 @@ export const STARTER_RECIPES: Recipe[] = [
       "calories": 410,
       "carbs": 52
     },
-    "cookingTime": 55,
+    "cookingTime": 210,
     "servings": 12,
     "instructions": [
       "Preheat the oven to 350°F (175°C) and grease a 9x13-inch baking pan.",
       "Cake: Whisk the flour, baking powder, and kosher salt together in a large bowl and set aside.",
-      "In a stand mixer fitted with the paddle attachment, beat the egg yolks and granulated sugar until pale yellow and doubled in volume. Mix in the vanilla extract and 0.5 cup whole milk on low speed just until combined, then fold the egg yolk mixture into the dry flour mixture.",
+      "In a stand mixer fitted with the paddle attachment, beat the egg yolks and granulated sugar until pale yellow and doubled in volume. Mix in the vanilla extract and 1/2 cup whole milk on low speed just until combined, then fold the egg yolk mixture into the dry flour mixture.",
       "Wash and dry the mixer bowl thoroughly so no trace of egg yolk or water prevents whipping. Add the egg whites and beat with the whisk attachment on high speed for 3 to 4 minutes until stiff peaks form.",
       "Fold the whipped egg whites into the batter in two gentle batches until no streaks of egg white remain.",
       "Pour the batter into the prepared 9x13-inch pan and bake at 350°F (175°C) for 18 to 20 minutes until golden and springy. Cool the cake in the pan for 30 minutes.",
-      "Milk Soak: Whisk the sweetened condensed milk, evaporated milk, and 0.5 cup whole milk together in a large measuring cup or bowl.",
+      "Milk Soak: Whisk the sweetened condensed milk, evaporated milk, and 1/2 cup whole milk together in a large measuring cup or bowl.",
       "Poke holes all across the cooled cake with a fork (about 20 times) so the soak absorbs evenly. Slowly pour the entire milk mixture over the cake, then refrigerate for 2 to 3 hours, or ideally overnight.",
       "Whipped Cream: Just before serving, beat the heavy cream, sifted powdered sugar, and a pinch of kosher salt with an electric mixer until soft peaks form. Spread over the chilled cake and dust lightly with ground cinnamon if desired."
     ],

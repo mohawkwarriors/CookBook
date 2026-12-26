@@ -196,6 +196,10 @@ describe("recipeSearch", () => {
     const index = buildRecipeSearchIndex(recipes);
     const weighted = buildWeightedRecipeSearchIndex(recipes);
 
+    // 1-pass JIT warmup so parallel Vitest worker contention never causes cold-JIT flakes
+    matchesSearchQuery(index.get(recipes[0]) ?? "", "warmup query");
+    scoreRecipeSearchMatch(weighted.get(recipes[0])!, "warmup query");
+
     const startLegacy = performance.now();
     const legacyMatches = recipes.filter((r) =>
       matchesSearchQuery(index.get(r) ?? "", "jalapeno olive")
@@ -214,5 +218,35 @@ describe("recipeSearch", () => {
     expect(weightedMatches[0].id).toBe("rec-247");
     expect(legacyMs).toBeLessThan(10);
     expect(weightedMs).toBeLessThan(10);
+  });
+
+  it("stems olives/cloves/chives cleanly, folds query punctuation, indexes instructions, and avoids mid-word false positives", async () => {
+    const { stemCulinaryToken } = await import("../recipeSearch");
+    expect(stemCulinaryToken("olives")).toBe("olive");
+    expect(stemCulinaryToken("cloves")).toBe("clove");
+    expect(stemCulinaryToken("chives")).toBe("chive");
+    expect(stemCulinaryToken("leaves")).toBe("leaf");
+    expect(stemCulinaryToken("loaves")).toBe("loaf");
+
+    expect(matchesSearchQuery("chicken stir fry", "stir-fry")).toBe(true);
+    expect(matchesSearchQuery("zaatar flatbread", "za'atar")).toBe(true);
+
+    const steak: Recipe = {
+      id: "steak",
+      title: "Grilled Ribeye Steak",
+      description: "Drizzled with olive oil and graham dust",
+      cuisine: "American",
+      cookingTime: 20,
+      servings: 2,
+      ingredients: [{ name: "Ribeye Steak", amount: 1, unit: "lb" }],
+      instructions: ["Air fry at 400F for 10 minutes."],
+    };
+    const weighted = buildWeightedRecipeSearchIndex([steak]);
+    const entry = weighted.get(steak)!;
+
+    expect(scoreRecipeSearchMatch(entry, "olives")).toBeGreaterThan(0);
+    expect(scoreRecipeSearchMatch(entry, "air fry")).toBeGreaterThan(0);
+    expect(scoreRecipeSearchMatch(entry, "tea")).toBe(0);
+    expect(scoreRecipeSearchMatch(entry, "ham")).toBe(0);
   });
 });

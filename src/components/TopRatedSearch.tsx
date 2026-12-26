@@ -1,6 +1,6 @@
 import TopRatedSearchCard from "./TopRatedSearchCard";
-import React, { useState, useRef, useEffect, useCallback } from "react";
-import { motion } from "motion/react";
+import React, { useState, useRef, useEffect, useCallback, useMemo } from "react";
+import { m } from "motion/react";
 import {
   Search,
   X,
@@ -12,6 +12,8 @@ import { enrichRecipeMeasurements } from "../lib/ingredientMeasurements";
 interface TopRatedSearchProps {
   initialQuery?: string;
   onConsumeInitialQuery?: () => void;
+  existingRecipeUrls?: string[];
+  existingRecipeTitles?: string[];
   onSelectRecipe: (recipe: TopRatedRecipe) => void;
   onQuickSave: (recipe: TopRatedRecipe) => Promise<void>;
 }
@@ -35,12 +37,12 @@ const listContainerVariants = {
 };
 
 const cardVariants = {
-  hidden: { opacity: 0, y: 16 },
+  hidden: { opacity: 0, y: 14 },
   visible: {
     opacity: 1,
     y: 0,
     transition: {
-      duration: 0.35,
+      duration: 0.3,
       ease: [0.22, 1, 0.36, 1],
     },
   },
@@ -202,6 +204,20 @@ interface CachedSearchEntry {
 const SEARCH_CACHE_TTL_MS = 5 * 60 * 1000;
 const SEARCH_CACHE_MAX_ENTRIES = 25;
 
+function normalizeUrlKey(raw?: string): string {
+  if (!raw) return "";
+  try {
+    const parsed = new URL(raw.trim());
+    return `${parsed.hostname.replace(/^www\./, "").toLowerCase()}${parsed.pathname.replace(/\/+$/, "").toLowerCase()}`;
+  } catch {
+    return raw.trim().toLowerCase().replace(/\/+$/, "");
+  }
+}
+
+function normalizeTitleKey(raw?: string): string {
+  return (raw || "").trim().toLowerCase().replace(/\s+/g, " ");
+}
+
 function hasRecipeDetails(recipe: TopRatedRecipe): boolean {
   return (
     Array.isArray(recipe.ingredients) &&
@@ -227,6 +243,8 @@ function formatSearchTransparencyLabel(meta: RecipeSearchMeta | null): string {
 export default function TopRatedSearch({
   initialQuery,
   onConsumeInitialQuery,
+  existingRecipeUrls,
+  existingRecipeTitles,
   onSelectRecipe,
   onQuickSave,
 }: TopRatedSearchProps) {
@@ -249,7 +267,8 @@ export default function TopRatedSearch({
   const [searchSessionId, setSearchSessionId] = useState(0);
   const [expandedRecipeIds, setExpandedRecipeIds] = useState<Set<string>>(() => new Set());
   const [savingRecipeId, setSavingRecipeId] = useState<string | null>(null);
-  const [savedSuccessId, setSavedSuccessId] = useState<string | null>(null);
+  const [savedRecipeIds, setSavedRecipeIds] = useState<Set<string>>(() => new Set());
+  const [saveErrorById, setSaveErrorById] = useState<Record<string, string>>({});
   const [loadingDetailsIds, setLoadingDetailsIds] = useState<Set<string>>(() => new Set());
   const [customizingRecipeId, setCustomizingRecipeId] = useState<string | null>(null);
   const [detailsErrorById, setDetailsErrorById] = useState<Record<string, string>>({});
@@ -257,7 +276,10 @@ export default function TopRatedSearch({
   const searchAbortRef = useRef<AbortController | null>(null);
   const searchCacheRef = useRef<Map<string, CachedSearchEntry>>(new Map());
   const hydratingPromisesRef = useRef<Map<string, Promise<TopRatedRecipe>>>(new Map());
+  const detailsControllersRef = useRef<Map<string, AbortController>>(new Map());
   const sessionIdRef = useRef(0);
+  const recipesRef = useRef<TopRatedRecipe[]>(recipes);
+  recipesRef.current = recipes;
   const activeQueryRef = useRef(activeQuery);
   activeQueryRef.current = activeQuery;
   const focusModeRef = useRef(focusMode);
@@ -266,23 +288,54 @@ export default function TopRatedSearch({
   onConsumeInitialQueryRef.current = onConsumeInitialQuery;
   const lastConsumedInitialQueryRef = useRef<string | null>(null);
 
+  const existingUrlSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const u of existingRecipeUrls || []) {
+      const k = normalizeUrlKey(u);
+      if (k) set.add(k);
+    }
+    return set;
+  }, [existingRecipeUrls]);
+
+  const existingTitleSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const t of existingRecipeTitles || []) {
+      const k = normalizeTitleKey(t);
+      if (k) set.add(k);
+    }
+    return set;
+  }, [existingRecipeTitles]);
+
+  const abortAllDetailRequests = useCallback(() => {
+    detailsControllersRef.current.forEach((ctrl) => ctrl.abort());
+    detailsControllersRef.current.clear();
+    hydratingPromisesRef.current.clear();
+  }, []);
+
   useEffect(() => {
     return () => {
       searchAbortRef.current?.abort();
       searchAbortRef.current = null;
       lastConsumedInitialQueryRef.current = null;
-      hydratingPromisesRef.current.clear();
+      abortAllDetailRequests();
     };
-  }, []);
+  }, [abortAllDetailRequests]);
 
   const initialQueryRef = useRef(initialQuery);
   initialQueryRef.current = initialQuery;
+
+  const cancelActiveSearch = useCallback(() => {
+    searchAbortRef.current?.abort();
+    searchAbortRef.current = null;
+    setIsSearching(false);
+    setIsLoadingMore(false);
+  }, []);
 
   const resetToRecommendations = useCallback(() => {
     searchAbortRef.current?.abort();
     searchAbortRef.current = null;
     sessionIdRef.current += 1;
-    hydratingPromisesRef.current.clear();
+    abortAllDetailRequests();
     setIsSearching(false);
     setIsLoadingMore(false);
     setHasSearched(false);
@@ -295,12 +348,13 @@ export default function TopRatedSearch({
     setLoadingDetailsIds(new Set());
     setCustomizingRecipeId(null);
     setDetailsErrorById({});
+    setSaveErrorById({});
     setSearchSessionId((n) => n + 1);
     setRecipes([...AUTO_RECOMMENDATIONS].sort(() => 0.5 - Math.random()).slice(0, 5));
     if (initialQueryRef.current?.trim()) {
       onConsumeInitialQueryRef.current?.();
     }
-  }, []);
+  }, [abortAllDetailRequests]);
 
   const ensureRecipeDetails = useCallback(
     async (recipe: TopRatedRecipe, recipeId: string, index: number): Promise<TopRatedRecipe> => {
@@ -326,9 +380,15 @@ export default function TopRatedSearch({
         return next;
       });
 
+      const controller = new AbortController();
+      detailsControllersRef.current.set(recipeId, controller);
+
       const promise = (async (): Promise<TopRatedRecipe> => {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 25_000);
+        let timedOut = false;
+        const timer = setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, 25_000);
         try {
           const res = await fetch("/api/fetch-recipe-details", {
             method: "POST",
@@ -347,6 +407,10 @@ export default function TopRatedSearch({
             }),
             signal: controller.signal,
           });
+
+          if (controller.signal.aborted && !timedOut) {
+            throw new DOMException("Aborted", "AbortError");
+          }
 
           if (!res.ok) {
             const errData = await res.json().catch(() => ({}));
@@ -408,8 +472,11 @@ export default function TopRatedSearch({
 
           return hydrated;
         } catch (err: any) {
+          if (err?.name === "AbortError" && !timedOut) {
+            throw err;
+          }
           const message =
-            err?.name === "AbortError"
+            timedOut
               ? "Loading full recipe details timed out. Please try again."
               : err?.message || "Could not load full ingredients and steps.";
           if (sessionIdRef.current === startSession) {
@@ -418,6 +485,9 @@ export default function TopRatedSearch({
           throw new Error(message);
         } finally {
           clearTimeout(timer);
+          if (detailsControllersRef.current.get(recipeId) === controller) {
+            detailsControllersRef.current.delete(recipeId);
+          }
           hydratingPromisesRef.current.delete(recipeId);
           if (sessionIdRef.current === startSession) {
             setLoadingDetailsIds((prev) => {
@@ -483,7 +553,7 @@ export default function TopRatedSearch({
           searchAbortRef.current?.abort();
           searchAbortRef.current = null;
           sessionIdRef.current += 1;
-          hydratingPromisesRef.current.clear();
+          abortAllDetailRequests();
           setIsSearching(false);
           setIsLoadingMore(false);
           setError(null);
@@ -493,6 +563,7 @@ export default function TopRatedSearch({
           setLoadingDetailsIds(new Set());
           setCustomizingRecipeId(null);
           setDetailsErrorById({});
+          setSaveErrorById({});
           setSearchSessionId((n) => n + 1);
           setRecipes(cached.recipes);
           setSuggestedVariants(cached.suggestedVariants);
@@ -514,12 +585,13 @@ export default function TopRatedSearch({
         controller.abort();
       }, 18_000);
 
-      const currentOffset = isLoadMore ? recipes.length : 0;
+      const currentRecipesSnapshot = recipesRef.current;
+      const currentOffset = isLoadMore ? currentRecipesSnapshot.length : 0;
       const excludeTitles = isLoadMore
-        ? recipes.map((r) => r.title).filter(Boolean).slice(0, 30)
+        ? currentRecipesSnapshot.map((r) => r.title).filter(Boolean).slice(0, 30)
         : undefined;
       const excludeUrls = isLoadMore
-        ? recipes
+        ? currentRecipesSnapshot
             .map((r) => r.sourceUrl)
             .filter((u): u is string => typeof u === "string" && u.trim().length > 0)
             .slice(0, 30)
@@ -529,12 +601,13 @@ export default function TopRatedSearch({
         setIsLoadingMore(true);
       } else {
         sessionIdRef.current += 1;
-        hydratingPromisesRef.current.clear();
+        abortAllDetailRequests();
         setIsSearching(true);
         setExpandedRecipeIds(new Set());
         setLoadingDetailsIds(new Set());
         setCustomizingRecipeId(null);
         setDetailsErrorById({});
+        setSaveErrorById({});
         setSearchSessionId((n) => n + 1);
         if (textToSearch.toLowerCase() !== activeQuery.toLowerCase()) {
           setSuggestedVariants([]);
@@ -583,18 +656,21 @@ export default function TopRatedSearch({
         const nextHasMore = nextRecipes.length > 0;
 
         if (isLoadMore) {
-          const combined = [...recipes, ...nextRecipes];
-          setRecipes(combined);
+          // Functional updater preserves any recipe details hydrated while Load More was in flight
+          setRecipes((prev) => {
+            const combined = [...prev, ...nextRecipes];
+            if (searchCacheRef.current.has(cacheKey)) {
+              const existingCache = searchCacheRef.current.get(cacheKey)!;
+              searchCacheRef.current.set(cacheKey, {
+                ...existingCache,
+                recipes: combined,
+                hasMoreResults: nextHasMore,
+                cachedAt: Date.now(),
+              });
+            }
+            return combined;
+          });
           setHasMoreResults(nextHasMore);
-          if (searchCacheRef.current.has(cacheKey)) {
-            const existingCache = searchCacheRef.current.get(cacheKey)!;
-            searchCacheRef.current.set(cacheKey, {
-              ...existingCache,
-              recipes: combined,
-              hasMoreResults: nextHasMore,
-              cachedAt: Date.now(),
-            });
-          }
         } else {
           setRecipes(nextRecipes);
           setHasMoreResults(nextHasMore);
@@ -650,7 +726,7 @@ export default function TopRatedSearch({
         }
       }
     },
-    [activeQuery, focusMode, hasSearched, query, recipes, resetToRecommendations]
+    [activeQuery, focusMode, hasSearched, query, resetToRecommendations, abortAllDetailRequests]
   );
 
   useEffect(() => {
@@ -665,18 +741,32 @@ export default function TopRatedSearch({
   const handleQuickSave = async (recipe: TopRatedRecipe, overrideId: string, index: number) => {
     const startSession = sessionIdRef.current;
     setSavingRecipeId(overrideId);
+    setSaveErrorById((prev) => {
+      if (!prev[overrideId]) return prev;
+      const next = { ...prev };
+      delete next[overrideId];
+      return next;
+    });
     try {
       const fullRecipe = await ensureRecipeDetails(recipe, overrideId, index);
       if (sessionIdRef.current !== startSession) return;
       await onQuickSave(fullRecipe);
       if (sessionIdRef.current === startSession) {
-        setSavedSuccessId(overrideId);
-        setTimeout(() => {
-          setSavedSuccessId(null);
-        }, 2500);
+        setSavedRecipeIds((prev) => {
+          const next = new Set(prev);
+          next.add(overrideId);
+          return next;
+        });
       }
-    } catch (err) {
+    } catch (err: any) {
+      if (err?.name === "AbortError") return;
       console.error("Quick save failed:", err);
+      if (sessionIdRef.current === startSession) {
+        setSaveErrorById((prev) => ({
+          ...prev,
+          [overrideId]: err?.message || "Failed to save recipe. Please try again.",
+        }));
+      }
     } finally {
       setSavingRecipeId((curr) => (curr === overrideId ? null : curr));
     }
@@ -694,8 +784,10 @@ export default function TopRatedSearch({
       if (sessionIdRef.current === startSession) {
         onSelectRecipe(fullRecipe);
       }
-    } catch (err) {
-      console.error("Customize load failed:", err);
+    } catch (err: any) {
+      if (err?.name !== "AbortError") {
+        console.error("Customize load failed:", err);
+      }
     } finally {
       setCustomizingRecipeId((curr) => (curr === recipeId ? null : curr));
     }
@@ -712,11 +804,12 @@ export default function TopRatedSearch({
           }}
           className="flex gap-2"
         >
-          <div className="relative flex-1">
+          <div className="relative flex-1 min-w-0">
             <Search className="w-4 h-4 text-muted-foreground absolute left-4 top-1/2 -translate-y-1/2" />
             <input
               id="top-recipe-search-input"
               type="text"
+              aria-label="Search any dish"
               value={query}
               onChange={(e) => {
                 setQuery(e.target.value);
@@ -726,7 +819,7 @@ export default function TopRatedSearch({
               }}
               placeholder="Search any dish (e.g. Irani Chai, Smash Burger, Tahdig)..."
               disabled={isSearching}
-              className="w-full h-11 pl-11 pr-10 bg-card text-foreground border border-border rounded-full focus:outline-none focus:ring-2 focus:ring-ring/20 text-base sm:text-sm placeholder:text-muted-foreground"
+              className="w-full h-11 pl-11 pr-11 bg-card text-foreground border border-border rounded-full focus:outline-none focus:ring-2 focus:ring-ring/20 text-base [@media(hover:hover)_and_(pointer:fine)]:text-sm placeholder:text-muted-foreground"
             />
             {query && !isSearching && (
               <button
@@ -735,7 +828,7 @@ export default function TopRatedSearch({
                   setQuery("");
                   resetToRecommendations();
                 }}
-                className="absolute right-3.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer p-1"
+                className="absolute right-1 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground cursor-pointer"
                 aria-label="Clear query"
               >
                 <X className="w-4 h-4" />
@@ -743,25 +836,31 @@ export default function TopRatedSearch({
             )}
           </div>
 
-          <button
-            id="find-top-recipes-btn"
-            type="submit"
-            disabled={isSearching || !query.trim()}
-            className="h-11 px-5 bg-foreground text-background rounded-full hover:opacity-85 transition-opacity flex items-center justify-center gap-2 text-sm font-medium disabled:opacity-40 shrink-0 cursor-pointer"
-            aria-label="Search recipes"
-          >
-            {isSearching ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <>
-                <Search className="w-4 h-4" />
-                <span className="hidden sm:inline">Search</span>
-              </>
-            )}
-          </button>
+          {isSearching ? (
+            <button
+              type="button"
+              onClick={cancelActiveSearch}
+              className="h-11 px-4 sm:px-5 rounded-full border border-border bg-card hover:bg-secondary text-foreground text-sm font-medium flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
+              aria-label="Cancel search"
+            >
+              <X className="w-4 h-4" />
+              <span>Cancel</span>
+            </button>
+          ) : (
+            <button
+              id="find-top-recipes-btn"
+              type="submit"
+              disabled={!query.trim()}
+              className="h-11 px-5 bg-foreground text-background rounded-full hover:opacity-85 transition-opacity flex items-center justify-center gap-2 text-sm font-medium disabled:opacity-40 shrink-0 cursor-pointer"
+              aria-label="Search recipes"
+            >
+              <Search className="w-4 h-4" />
+              <span className="hidden sm:inline">Search</span>
+            </button>
+          )}
         </form>
 
-        {/* Subtle Focus Filter Pills */}
+        {/* Focus Filter Pills (>=44px on touch) */}
         <div className="flex items-center gap-1.5 flex-wrap" role="group" aria-label="Search style filter">
           {FOCUS_MODE_OPTIONS.map((opt) => {
             const active = focusMode === opt.id;
@@ -778,7 +877,7 @@ export default function TopRatedSearch({
                     handleSearch(activeQuery, false, opt.id);
                   }
                 }}
-                className={`h-8 px-3 rounded-full text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+                className={`min-h-11 [@media(hover:hover)_and_(pointer:fine)]:min-h-0 [@media(hover:hover)_and_(pointer:fine)]:h-8 px-3.5 rounded-full text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 ${
                   active
                     ? "bg-foreground text-background"
                     : "bg-secondary/70 text-muted-foreground hover:text-foreground border border-border/60"
@@ -793,25 +892,37 @@ export default function TopRatedSearch({
 
       {/* Loading State */}
       {isSearching && (
-        <div className="py-12 text-center rounded-2xl bg-secondary/40 border border-border space-y-2 px-4">
+        <div className="py-12 text-center rounded-2xl bg-secondary/40 border border-border space-y-3 px-4">
           <Loader2 className="w-5 h-5 animate-spin text-foreground mx-auto" />
-          <p className="text-sm font-medium text-foreground">
-            Searching global culinary sources...
-          </p>
-          <p className="text-xs text-muted-foreground max-w-md mx-auto">
-            Vetting regional blogs, trusted test kitchens, chef videos, and home-cook discussions for authentic results.
-          </p>
+          <div className="space-y-1">
+            <p className="text-sm font-medium text-foreground">
+              Searching global culinary sources...
+            </p>
+            <p className="text-xs text-muted-foreground max-w-md mx-auto">
+              Vetting regional blogs, trusted test kitchens, chef videos, and home-cook discussions for authentic results.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={cancelActiveSearch}
+            className="h-10 px-4 rounded-full border border-border bg-card hover:bg-secondary text-xs font-medium text-foreground transition-colors cursor-pointer"
+          >
+            Cancel Search
+          </button>
         </div>
       )}
 
       {/* Error Message */}
       {error && !isSearching && (
-        <div className="p-4 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-400 text-xs rounded-2xl border border-red-200 dark:border-red-900/50 flex items-center justify-between gap-3">
+        <div
+          role="alert"
+          className="p-4 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-400 text-xs rounded-2xl border border-red-200 dark:border-red-900/50 flex items-center justify-between gap-3"
+        >
           <span>{error}</span>
           <button
             type="button"
             onClick={() => handleSearch(activeQuery || query)}
-            className="text-xs font-semibold underline hover:no-underline cursor-pointer shrink-0"
+            className="min-h-11 px-3 text-xs font-semibold underline hover:no-underline cursor-pointer shrink-0"
           >
             Retry
           </button>
@@ -821,7 +932,7 @@ export default function TopRatedSearch({
       {/* Results List */}
       {!isSearching && recipes.length > 0 && (
         <div className="space-y-4">
-          <div className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
             <span className="font-medium text-foreground truncate pr-2">
               {hasSearched ? `Results for "${activeQuery || query}"` : "Curated Recommendations"}
             </span>
@@ -830,7 +941,7 @@ export default function TopRatedSearch({
                 <button
                   type="button"
                   onClick={() => setExpandedRecipeIds(new Set())}
-                  className="text-xs font-medium text-foreground underline underline-offset-2 hover:no-underline cursor-pointer"
+                  className="text-xs font-medium text-foreground underline underline-offset-2 hover:no-underline cursor-pointer py-1"
                 >
                   Collapse all ({expandedRecipeIds.size})
                 </button>
@@ -852,7 +963,7 @@ export default function TopRatedSearch({
                   type="button"
                   disabled={isSearching}
                   onClick={() => handleSearch(variant, false, focusMode)}
-                  className="h-7 px-3 rounded-full border border-border bg-secondary/70 hover:bg-foreground hover:text-background text-xs font-medium text-foreground transition-colors cursor-pointer disabled:opacity-50"
+                  className="min-h-11 [@media(hover:hover)_and_(pointer:fine)]:min-h-0 [@media(hover:hover)_and_(pointer:fine)]:h-7 px-3 rounded-full border border-border bg-secondary/70 hover:bg-foreground hover:text-background text-xs font-medium text-foreground transition-colors cursor-pointer disabled:opacity-50"
                 >
                   {variant}
                 </button>
@@ -860,7 +971,7 @@ export default function TopRatedSearch({
             </div>
           )}
 
-          <motion.div
+          <m.div
             key={`results-${searchSessionId}`}
             variants={listContainerVariants}
             initial="hidden"
@@ -871,31 +982,42 @@ export default function TopRatedSearch({
               const recipeId = `${hasSearched ? "search" : "auto"}-${index}-${recipe.title || recipe.id || index}`;
               const isExpanded = expandedRecipeIds.has(recipeId);
               const isSavingThis = savingRecipeId === recipeId;
-              const isSavedThis = savedSuccessId === recipeId;
+              const matchesExistingUrl = Boolean(
+                recipe.sourceUrl && existingUrlSet.has(normalizeUrlKey(recipe.sourceUrl))
+              );
+              const matchesExistingTitle = Boolean(
+                recipe.title && existingTitleSet.has(normalizeTitleKey(recipe.title))
+              );
+              const isInCookbook = matchesExistingUrl || matchesExistingTitle;
+              const isSavedThis = savedRecipeIds.has(recipeId) || isInCookbook;
+              const savedLabel = savedRecipeIds.has(recipeId) ? "Saved" : "In Cookbook";
               const isLoadingDetails = loadingDetailsIds.has(recipeId);
               const isCustomizingThis = customizingRecipeId === recipeId;
               const detailsError = detailsErrorById[recipeId] || null;
+              const saveError = saveErrorById[recipeId] || null;
 
               return (
-                <motion.div key={recipeId} variants={cardVariants}>
+                <m.div key={recipeId} variants={cardVariants}>
                   <TopRatedSearchCard
                     recipe={recipe}
                     index={index}
                     isExpanded={isExpanded}
                     isSavingThis={isSavingThis}
                     isSavedThis={isSavedThis}
+                    savedLabel={savedLabel}
                     isLoadingDetails={isLoadingDetails}
                     isCustomizingThis={isCustomizingThis}
                     detailsError={detailsError}
+                    saveError={saveError}
                     onExpand={() => toggleExpandRecipe(recipe, recipeId, index)}
                     onSelect={() => void handleCustomize(recipe, recipeId, index)}
                     onQuickSave={() => void handleQuickSave(recipe, recipeId, index)}
                     onRetryDetails={() => void ensureRecipeDetails(recipe, recipeId, index).catch(() => {})}
                   />
-                </motion.div>
+                </m.div>
               );
             })}
-          </motion.div>
+          </m.div>
 
           {hasSearched && recipes.length > 0 && !error && (
             <div className="pt-2 flex justify-center">
@@ -904,7 +1026,7 @@ export default function TopRatedSearch({
                   type="button"
                   onClick={() => handleSearch(activeQuery || query, true)}
                   disabled={isLoadingMore}
-                  className="h-10 px-6 rounded-full border border-border bg-card hover:bg-secondary text-xs font-medium text-foreground transition-colors flex items-center gap-2 disabled:opacity-50 cursor-pointer"
+                  className="h-11 px-6 rounded-full border border-border bg-card hover:bg-secondary text-xs font-medium text-foreground transition-colors flex items-center gap-2 disabled:opacity-50 cursor-pointer"
                 >
                   {isLoadingMore ? (
                     <>
@@ -944,7 +1066,7 @@ export default function TopRatedSearch({
                   setFocusMode("all");
                   handleSearch(activeQuery || query, false, "all");
                 }}
-                className="h-8 px-4 rounded-full bg-foreground text-background text-xs font-medium hover:opacity-85 cursor-pointer"
+                className="h-11 [@media(hover:hover)_and_(pointer:fine)]:h-9 px-4 rounded-full bg-foreground text-background text-xs font-medium hover:opacity-85 cursor-pointer"
               >
                 Try All Styles
               </button>
@@ -952,7 +1074,7 @@ export default function TopRatedSearch({
             <button
               type="button"
               onClick={() => handleSearch(activeQuery || query, false, focusMode)}
-              className="h-8 px-4 rounded-full border border-border bg-card text-xs font-medium text-foreground hover:bg-secondary cursor-pointer"
+              className="h-11 [@media(hover:hover)_and_(pointer:fine)]:h-9 px-4 rounded-full border border-border bg-card text-xs font-medium text-foreground hover:bg-secondary cursor-pointer"
             >
               Retry
             </button>

@@ -270,4 +270,166 @@ describe("recipeUrlParser", () => {
     expect(ings[6]).toMatchObject({ name: "phyllo sheets", amount: 20, unit: "", gramAmount: 227, gramSource: "source" });
     expect(ings[7]).toMatchObject({ name: "oat flour", amount: 1, unit: "cup", gramAmount: 92, gramSource: "source" });
   });
+
+  it("parses hyphenated mixed fractions, attached metric ranges, container sizes, and comma-postfix ingredients accurately", async () => {
+    const { parseIngredientLine } = await import("../recipeUrlParser");
+
+    expect(parseIngredientLine("1-1/2 cups all-purpose flour")).toMatchObject({
+      name: "all-purpose flour",
+      amount: 1.5,
+      unit: "cups",
+    });
+    expect(parseIngredientLine("2-1/2 tsp baking powder")).toMatchObject({
+      name: "baking powder",
+      amount: 2.5,
+      unit: "tsp",
+    });
+    expect(parseIngredientLine("1-½ cups milk")).toMatchObject({
+      name: "milk",
+      amount: 1.5,
+      unit: "cups",
+    });
+    expect(parseIngredientLine("200-250g bread flour")).toMatchObject({
+      name: "bread flour",
+      amount: 250,
+      unit: "g",
+    });
+    expect(parseIngredientLine("200g of butter")).toMatchObject({
+      name: "butter",
+      amount: 200,
+      unit: "g",
+    });
+    expect(parseIngredientLine("1 15-oz can black beans")).toMatchObject({
+      name: "black beans (15-oz)",
+      amount: 1,
+      unit: "can",
+    });
+    expect(parseIngredientLine("Chicken breasts, 2-inch cubes")).toMatchObject({
+      name: "Chicken breasts, 2-inch cubes",
+      amount: 0,
+      unit: "",
+    });
+    expect(parseIngredientLine("Garlic, 3 to 4 cloves")).toMatchObject({
+      name: "Garlic",
+      amount: 4,
+      unit: "cloves",
+    });
+    expect(parseIngredientLine("Freshly squeezed lemon juice, about 2 tbsp")).toMatchObject({
+      name: "Freshly squeezed lemon juice",
+      amount: 2,
+      unit: "tbsp",
+    });
+  });
+
+  it("repairs pretty-printed JSON-LD with unescaped newlines inside strings, handles nested Microdata, and avoids Tasty DOM 2x duplication", () => {
+    const prettyMalformed = `<html><head><script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "Recipe",
+  "name": "Test Soup",
+  "recipeYield": "2-3 cups (6 servings)",
+  "description": "Line 1
+Line 2",
+  "ingredients": ["1 cup water", "1 tsp salt"],
+  "recipeInstructions": [
+    {
+      "@type": "HowToStep",
+      "name": "Boil",
+      "itemListElement": [{ "@type": "HowToDirection", "text": "Boil water." }]
+    },
+    {
+      "@type": "HowToStep",
+      "name": "Season",
+      "itemListElement": [{ "@type": "HowToDirection", "text": "Add salt." }]
+    }
+  ]
+}
+</script></head><body></body></html>`;
+    const repaired = extractRecipeFromHtml(prettyMalformed, "https://example.com/soup");
+    expect(repaired?.recipe.title).toBe("Test Soup");
+    expect(repaired?.recipe.servings).toBe(6);
+    expect(repaired?.recipe.instructions).toEqual(["Boil water.", "Add salt."]);
+
+    const microdataHtml = `<div itemscope itemtype="https://schema.org/Recipe">
+      <h1 itemprop="name">Nested Microdata Soup</h1>
+      <img itemprop="image" src="https://example.com/soup.jpg" />
+      <time itemprop="totalTime" datetime="PT45M">45 mins</time>
+      <span itemprop="recipeIngredient"><span>2 cups</span> chicken broth</span>
+      <ol itemprop="recipeInstructions"><li>Boil broth.</li><li>Simmer 10 minutes.</li></ol>
+    </div>`;
+    const micro = extractRecipeFromHtml(microdataHtml, "https://example.com/micro");
+    expect(micro?.recipe.ingredients[0]).toMatchObject({ name: "chicken broth", amount: 2, unit: "cups" });
+    expect(micro?.recipe.instructions).toEqual(["Boil broth.", "Simmer 10 minutes."]);
+    expect(micro?.recipe.cookingTime).toBe(45);
+    expect(micro?.recipe.imageUrl).toBe("https://example.com/soup.jpg");
+
+    const tastyHtml = `<html><body>
+      <div class="tasty-recipes-ingredients">
+        <div class="tasty-recipes-ingredients-body">
+          <h4>Dough</h4>
+          <ul><li>2 cups flour</li><li>1 tsp salt</li></ul>
+        </div>
+      </div>
+      <div class="tasty-recipes-instructions">
+        <div class="tasty-recipes-instructions-body">
+          <ol><li>Mix well.</li><li>Bake 20 minutes.</li></ol>
+        </div>
+      </div>
+    </body></html>`;
+    const tasty = extractRecipeFromHtml(tastyHtml, "https://example.com/tasty");
+    expect(tasty?.recipe.ingredients).toHaveLength(2);
+    expect(tasty?.recipe.ingredients[0].group).toBe("Dough");
+    expect(tasty?.recipe.instructions).toHaveLength(2);
+  });
+
+  it("enforces expanded Halal guardrail without false-replacing wine bottle, ignores serving-suggestion completeness idioms, and blocks IPv6 & DNS-rebinding SSRF", async () => {
+    const { validatePublicHttpUrl } = await import("../recipeUrlParser");
+
+    const halalHtml = `<html><head><script type="application/ld+json">${JSON.stringify({
+      "@type": "Recipe",
+      name: "Pasta",
+      recipeIngredient: ["8 oz chorizo", "1/2 cup prosecco", "1 cup pale ale", "2 tbsp shaoxing", "4 oz salami"],
+      recipeInstructions: ["Roll the dough with a wine bottle.", "Cook chorizo and deglaze with prosecco."],
+    })}</script></head></html>`;
+    const halalRes = extractRecipeFromHtml(halalHtml, "https://example.com/halal")!;
+    const ingStr = halalRes.recipe.ingredients.map((i) => i.name.toLowerCase()).join(" | ");
+    expect(ingStr).not.toContain("prosecco");
+    expect(ingStr).not.toContain("pale ale");
+    expect(ingStr).not.toContain("shaoxing");
+    expect(ingStr).toContain("halal spiced beef chorizo");
+    expect(ingStr).toContain("halal beef salami");
+    expect(halalRes.recipe.instructions[0]).toBe("Roll the dough with a wine bottle.");
+
+    expect(
+      validateRecipeCompleteness({
+        ingredients: [
+          { name: "Apples", amount: 4, unit: "medium" },
+          { name: "Granulated Sugar", amount: 0.5, unit: "cup" },
+          { name: "Rolled Oats", amount: 1, unit: "cup" },
+          { name: "Unsalted Butter", amount: 0.5, unit: "cup" },
+        ],
+        instructions: [
+          "Toss sliced apples with granulated sugar.",
+          "Top with oats and melted butter and bake 35 minutes.",
+          "Serve warm with a scoop of vanilla ice cream.",
+        ],
+      }).ok
+    ).toBe(true);
+
+    expect(validatePublicHttpUrl("http://[fec0::1]/internal").ok).toBe(false);
+    expect(validatePublicHttpUrl("http://[100::1]/internal").ok).toBe(false);
+
+    const fetchMock = vi.fn();
+    const dnsBlocked = await parseRecipeFromUrl({
+      url: "https://127.0.0.1.nip.io/secret",
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      validateResolvedHost: async () => ({
+        ok: false,
+        error: "Private or local network URLs cannot be imported.",
+      }),
+    });
+    expect(dnsBlocked.ok).toBe(false);
+    expect(dnsBlocked.status).toBe(400);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });

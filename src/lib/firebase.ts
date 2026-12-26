@@ -1,32 +1,60 @@
-import { initializeApp } from "firebase/app";
-import {
-  Firestore,
-  getFirestore,
-  initializeFirestore,
-  persistentLocalCache,
-  persistentMultipleTabManager,
-} from "firebase/firestore";
+import type { Firestore } from "firebase/firestore";
 import firebaseConfig from "../../firebase-applet-config.json";
 
-const app = initializeApp(firebaseConfig);
 const databaseId = (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId;
 
-// Enable Firestore's native IndexedDB persistence with multi-tab support so hundreds of
-// recipes hydrate asynchronously offline without hitting localStorage's 5 MB quota.
-// Falls back cleanly to standard in-memory Firestore in restricted private-browsing contexts.
-let firestoreInstance: Firestore;
-try {
-  firestoreInstance = initializeFirestore(
-    app,
-    {
-      localCache: persistentLocalCache({
-        tabManager: persistentMultipleTabManager(),
-      }),
-    },
-    databaseId
-  );
-} catch {
-  firestoreInstance = getFirestore(app, databaseId);
+export const isFirebaseConfigured = Boolean(
+  firebaseConfig &&
+    typeof firebaseConfig.projectId === "string" &&
+    firebaseConfig.projectId.trim().length > 0 &&
+    typeof firebaseConfig.apiKey === "string" &&
+    firebaseConfig.apiKey.trim().length > 0
+);
+
+let firestoreModulePromise: Promise<typeof import("firebase/firestore")> | null = null;
+let firestoreDbPromise: Promise<Firestore> | null = null;
+
+export function loadFirestoreModule(): Promise<typeof import("firebase/firestore")> {
+  if (!firestoreModulePromise) {
+    firestoreModulePromise = import("firebase/firestore").catch((err) => {
+      firestoreModulePromise = null;
+      throw err;
+    });
+  }
+  return firestoreModulePromise;
 }
 
-export const db = firestoreInstance;
+/**
+ * Lazily initializes Firebase App + Firestore with IndexedDB persistent multi-tab cache
+ * so the 659 kB Firebase SDK never blocks initial page render or first paint.
+ */
+export function getFirestoreDb(): Promise<Firestore> {
+  if (!firestoreDbPromise) {
+    firestoreDbPromise = (async () => {
+      const [{ initializeApp, getApps }, firestore] = await Promise.all([
+        import("firebase/app"),
+        loadFirestoreModule(),
+      ]);
+
+      const app = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
+      try {
+        return firestore.initializeFirestore(
+          app,
+          {
+            localCache: firestore.persistentLocalCache({
+              tabManager: firestore.persistentMultipleTabManager(),
+            }),
+          },
+          databaseId
+        );
+      } catch {
+        return firestore.getFirestore(app, databaseId);
+      }
+    })().catch((err) => {
+      firestoreDbPromise = null;
+      throw err;
+    });
+  }
+  return firestoreDbPromise;
+}
+

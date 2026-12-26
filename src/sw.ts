@@ -9,7 +9,7 @@ import {
   precacheAndRoute,
 } from "workbox-precaching";
 import { NavigationRoute, registerRoute } from "workbox-routing";
-import { CacheFirst } from "workbox-strategies";
+import { CacheFirst, StaleWhileRevalidate } from "workbox-strategies";
 
 declare let self: ServiceWorkerGlobalScope & {
   __WB_MANIFEST: Array<{ url: string; revision: string | null }>;
@@ -33,6 +33,46 @@ registerRoute(
   })
 );
 
+// Runtime caching for lazy-loaded JS/CSS chunks excluded from initial precache
+registerRoute(
+  ({ request, url }) =>
+    url.origin === self.location.origin &&
+    url.pathname.startsWith("/assets/") &&
+    (request.destination === "script" || request.destination === "style"),
+  new StaleWhileRevalidate({
+    cacheName: "cookbook-lazy-assets",
+    plugins: [
+      new ExpirationPlugin({
+        maxEntries: 40,
+        maxAgeSeconds: 60 * 60 * 24 * 30,
+        purgeOnQuotaError: true,
+      }),
+      new CacheableResponsePlugin({
+        statuses: [200],
+      }),
+    ],
+  })
+);
+
+// Bounded runtime caching for recipe photos (including cross-origin editorial photos)
+registerRoute(
+  ({ request, url }) =>
+    request.destination === "image" && !url.pathname.startsWith("/api/"),
+  new CacheFirst({
+    cacheName: "cookbook-recipe-images",
+    plugins: [
+      new ExpirationPlugin({
+        maxEntries: 80,
+        maxAgeSeconds: 60 * 60 * 24 * 30,
+        purgeOnQuotaError: true,
+      }),
+      new CacheableResponsePlugin({
+        statuses: [0, 200],
+      }),
+    ],
+  })
+);
+
 // Runtime caching for Google Fonts
 registerRoute(
   /^https:\/\/fonts\.googleapis\.com\/.*/i,
@@ -40,7 +80,7 @@ registerRoute(
     cacheName: "google-fonts-cache",
     plugins: [
       new ExpirationPlugin({
-        maxEntries: 10,
+        maxEntries: 15,
         maxAgeSeconds: 60 * 60 * 24 * 365,
       }),
       new CacheableResponsePlugin({
@@ -56,7 +96,7 @@ registerRoute(
     cacheName: "gstatic-fonts-cache",
     plugins: [
       new ExpirationPlugin({
-        maxEntries: 10,
+        maxEntries: 30,
         maxAgeSeconds: 60 * 60 * 24 * 365,
       }),
       new CacheableResponsePlugin({

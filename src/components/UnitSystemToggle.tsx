@@ -1,5 +1,5 @@
-import React, { useId } from "react";
-import { motion, useReducedMotion } from "motion/react";
+import React, { memo, useId, useRef } from "react";
+import { m, useReducedMotion } from "motion/react";
 import type { MeasurementSystem } from "../types";
 import { APPLE_SEGMENT_SPRING, REDUCED_MOTION_TRANSITION } from "../lib/motionPresets";
 
@@ -16,7 +16,7 @@ const OPTIONS: Array<{ id: MeasurementSystem; label: string }> = [
   { id: "grams", label: "Grams" },
 ];
 
-export default function UnitSystemToggle({
+const UnitSystemToggle = memo(function UnitSystemToggle({
   value,
   onChange,
   defaultSystem,
@@ -25,11 +25,22 @@ export default function UnitSystemToggle({
 }: UnitSystemToggleProps) {
   const toggleId = useId();
   const prefersReducedMotion = Boolean(useReducedMotion());
+  const buttonRefs = useRef<Record<MeasurementSystem, HTMLButtonElement | null>>({
+    volume: null,
+    grams: null,
+  });
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+    if (
+      e.key === "ArrowLeft" ||
+      e.key === "ArrowRight" ||
+      e.key === "ArrowUp" ||
+      e.key === "ArrowDown"
+    ) {
       e.preventDefault();
-      onChange(value === "volume" ? "grams" : "volume");
+      const next: MeasurementSystem = value === "volume" ? "grams" : "volume";
+      onChange(next);
+      buttonRefs.current[next]?.focus();
     }
   };
 
@@ -46,9 +57,13 @@ export default function UnitSystemToggle({
         return (
           <button
             key={opt.id}
+            ref={(el) => {
+              buttonRefs.current[opt.id] = el;
+            }}
             type="button"
             role="radio"
             aria-checked={active}
+            tabIndex={active ? 0 : -1}
             title={
               isOriginal
                 ? `${opt.label} (original recipe units)`
@@ -57,8 +72,8 @@ export default function UnitSystemToggle({
             onClick={() => onChange(opt.id)}
             className={`relative rounded-full font-medium transition-colors duration-200 cursor-pointer whitespace-nowrap select-none focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-1 ${
               size === "sm"
-                ? "h-6 px-2.5 text-[11px]"
-                : "h-7 px-3 text-xs"
+                ? "min-h-11 px-3 text-xs lg:min-h-0 lg:h-6 lg:px-2.5 lg:text-[11px] [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:px-3"
+                : "min-h-11 px-3.5 text-xs lg:min-h-0 lg:h-7 lg:px-3 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:px-3.5"
             } ${
               active
                 ? "text-background"
@@ -66,7 +81,7 @@ export default function UnitSystemToggle({
             }`}
           >
             {active && (
-              <motion.span
+              <m.span
                 layoutId={`unit-toggle-pill-${toggleId}`}
                 transition={prefersReducedMotion ? REDUCED_MOTION_TRANSITION : APPLE_SEGMENT_SPRING}
                 className="absolute inset-0 rounded-full bg-foreground shadow-xs"
@@ -79,4 +94,7 @@ export default function UnitSystemToggle({
       })}
     </div>
   );
-}
+});
+
+export default UnitSystemToggle;
+

@@ -1,11 +1,13 @@
-import React, { useState, useEffect, useLayoutEffect, useCallback, useRef, Suspense } from "react";
-import { motion, AnimatePresence } from "motion/react";
+import React, { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef, Suspense } from "react";
+import { m, AnimatePresence } from "motion/react";
 import {
   Loader2,
   Plus,
   Minus,
   Trash2,
   ArrowRight,
+  ArrowUp,
+  ArrowDown,
   Search,
   PenTool,
   Link2,
@@ -50,9 +52,12 @@ interface RecipeFormModalProps {
   editingRecipe?: Recipe | null;
   formId?: string;
   onSavingChange?: (isSaving: boolean) => void;
+  onDirtyChange?: (isDirty: boolean) => void;
   initialTab?: AddRecipeTab;
   initialSearchQuery?: string;
   onConsumeInitialSearchQuery?: () => void;
+  existingRecipeUrls?: string[];
+  existingRecipeTitles?: string[];
 }
 
 const CUISINES = [
@@ -71,6 +76,18 @@ const VALID_RECIPE_MEAL_TYPES: readonly ValidMealType[] = [
   "Drink",
   "Dessert",
   "Snack",
+];
+
+const TAB_ITEMS: Array<{
+  id: AddRecipeTab;
+  label: string;
+  mobileLabel: string;
+  Icon: React.ElementType;
+}> = [
+  { id: "search", label: "Discover", mobileLabel: "Discover", Icon: Search },
+  { id: "scraper", label: "Import URL", mobileLabel: "URL", Icon: Link2 },
+  { id: "manual", label: "Write Manually", mobileLabel: "Manual", Icon: PenTool },
+  { id: "builder", label: "Recipe Builder", mobileLabel: "Builder", Icon: Wand2 },
 ];
 
 function normalizeMealType(raw?: string): ValidMealType {
@@ -112,8 +129,50 @@ const COOK_TIME_PRESETS = [
   { label: "4 hr", mins: 240 },
 ];
 
+const UNICODE_FRACTIONS: Record<string, string> = {
+  "¼": "1/4",
+  "½": "1/2",
+  "¾": "3/4",
+  "⅐": "1/7",
+  "⅑": "1/9",
+  "⅒": "1/10",
+  "⅓": "1/3",
+  "⅔": "2/3",
+  "⅕": "1/5",
+  "⅖": "2/5",
+  "⅗": "3/5",
+  "⅘": "4/5",
+  "⅙": "1/6",
+  "⅚": "5/6",
+  "⅛": "1/8",
+  "⅜": "3/8",
+  "⅝": "5/8",
+  "⅞": "7/8",
+};
+
+const UNICODE_FRAC_CLASS = "¼½¾⅐⅑⅒⅓⅔⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞";
+const ALLOWED_AMOUNT_RE = new RegExp(`^[0-9./\\s${UNICODE_FRAC_CLASS}-]*$`);
+
+let uidSeq = 0;
+function nextUid(prefix: string): string {
+  uidSeq += 1;
+  return `${prefix}-${uidSeq}`;
+}
+
 interface FormIngredient extends Ingredient {
+  _uid: string;
   amountText: string;
+}
+
+interface FormStep {
+  _uid: string;
+  text: string;
+}
+
+interface EditableFormInstructionSection {
+  id: string;
+  title: string;
+  steps: FormStep[];
 }
 
 function formatAmountInput(amount: number | undefined): string {
@@ -122,7 +181,11 @@ function formatAmountInput(amount: number | undefined): string {
 }
 
 function createBlankIngredient(): FormIngredient {
-  return { name: "", amount: 1, unit: "", amountText: "1" };
+  return { _uid: nextUid("ing"), name: "", amount: 1, unit: "", amountText: "1" };
+}
+
+function createBlankStep(text = ""): FormStep {
+  return { _uid: nextUid("step"), text };
 }
 
 function toFormIngredients(list?: Ingredient[] | null): FormIngredient[] {
@@ -131,7 +194,27 @@ function toFormIngredients(list?: Ingredient[] | null): FormIngredient[] {
   }
   return list.map((item) => ({
     ...item,
+    _uid: nextUid("ing"),
     amountText: formatAmountInput(item.amount),
+  }));
+}
+
+function toFormInstructionSections(instructions?: string[] | null): EditableFormInstructionSection[] {
+  const safeList = instructions && instructions.length > 0 ? instructions : [""];
+  return instructionsToSections(safeList).map((sec) => ({
+    id: sec.id,
+    title: sec.title,
+    steps: (sec.steps.length > 0 ? sec.steps : [""]).map((text) => createBlankStep(String(text || ""))),
+  }));
+}
+
+function toPlainInstructionSections(
+  sections: EditableFormInstructionSection[]
+): EditableInstructionSection[] {
+  return sections.map((sec) => ({
+    id: sec.id,
+    title: sec.title,
+    steps: sec.steps.map((s) => s.text),
   }));
 }
 
@@ -148,7 +231,7 @@ function SectionMoveButton({
 }) {
   return (
     <div
-      className="relative w-8 h-8 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors shrink-0"
+      className="relative w-11 h-11 [@media(hover:hover)_and_(pointer:fine)]:w-8 [@media(hover:hover)_and_(pointer:fine)]:h-8 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors shrink-0"
       title="Move to another section"
     >
       <FolderInput className="w-3.5 h-3.5 pointer-events-none" />
@@ -161,7 +244,7 @@ function SectionMoveButton({
             onMove(targetId);
           }
         }}
-        className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+        className="absolute inset-0 w-full h-full opacity-0 cursor-pointer text-base"
       >
         {sections.map((sec, idx) => (
           <option key={sec.id} value={sec.id}>
@@ -173,61 +256,61 @@ function SectionMoveButton({
   );
 }
 
+function normalizeUnicodeFractions(raw: string): string {
+  let out = raw.trim();
+  for (const [glyph, ascii] of Object.entries(UNICODE_FRACTIONS)) {
+    if (out.includes(glyph)) {
+      // Turn "1½" into "1 1/2" and standalone "½" into "1/2"
+      out = out.replace(new RegExp(`(\\d)${glyph}`, "g"), `$1 ${ascii}`);
+      out = out.replace(new RegExp(glyph, "g"), ascii);
+    }
+  }
+  return out;
+}
+
 function parseIngredientAmount(amountText: string, fallbackAmount: number): number {
-  const trimmed = amountText.trim();
+  const trimmed = normalizeUnicodeFractions(amountText);
   if (!trimmed) return 0;
-  // Support simple ASCII fractions like "1/2" or mixed "1 1/2" as well as decimals like "0.5"
-  const mixedMatch = trimmed.match(/^(\d+)\s+(\d+)\/(\d+)$/);
+  // Support mixed fractions ("1 1/2" or "1-1/2") and simple fractions ("1/2")
+  const mixedMatch = trimmed.match(/^(\d+)(?:\s+|-)(\d+)\s*\/\s*(\d+)$/);
   if (mixedMatch) {
     const denom = parseInt(mixedMatch[3], 10);
-    if (denom > 0) return parseInt(mixedMatch[1], 10) + parseInt(mixedMatch[2], 10) / denom;
+    if (denom <= 0) return 0;
+    return parseInt(mixedMatch[1], 10) + parseInt(mixedMatch[2], 10) / denom;
   }
-  const fracMatch = trimmed.match(/^(\d+)\/(\d+)$/);
+  const fracMatch = trimmed.match(/^(\d+)\s*\/\s*(\d+)$/);
   if (fracMatch) {
     const denom = parseInt(fracMatch[2], 10);
-    if (denom > 0) return parseInt(fracMatch[1], 10) / denom;
+    if (denom <= 0) return 0;
+    return parseInt(fracMatch[1], 10) / denom;
   }
+  // Guard against stray "/" expressions like "1/0" falling through to parseFloat("1/0") === 1
+  if (trimmed.includes("/")) return 0;
   const parsed = parseFloat(trimmed);
   if (Number.isFinite(parsed) && parsed >= 0) return parsed;
   return Number.isFinite(fallbackAmount) && fallbackAmount >= 0 ? fallbackAmount : 0;
 }
 
+const SUPPORTS_FIELD_SIZING =
+  typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("field-sizing", "content");
+
 function StepTextarea({
   value,
+  className = "",
   ...props
 }: React.TextareaHTMLAttributes<HTMLTextAreaElement>) {
   const ref = useRef<HTMLTextAreaElement>(null);
 
   const adjustHeight = useCallback(() => {
+    if (SUPPORTS_FIELD_SIZING) return;
     const el = ref.current;
     if (!el) return;
-
-    const scrollPositions: Array<{ node: HTMLElement; top: number }> = [];
-    let parent = el.parentElement;
-    while (parent) {
-      if (parent.scrollHeight > parent.clientHeight) {
-        scrollPositions.push({ node: parent, top: parent.scrollTop });
-      }
-      parent = parent.parentElement;
-    }
-    const windowScrollX = window.scrollX;
-    const windowScrollY = window.scrollY;
-
     el.style.height = "auto";
     const computed = window.getComputedStyle(el);
     const borderHeight =
       parseFloat(computed.borderTopWidth || "0") +
       parseFloat(computed.borderBottomWidth || "0");
     el.style.height = `${Math.ceil(el.scrollHeight + borderHeight)}px`;
-
-    for (const { node, top } of scrollPositions) {
-      if (node.scrollTop !== top) {
-        node.scrollTop = top;
-      }
-    }
-    if (window.scrollY !== windowScrollY) {
-      window.scrollTo(windowScrollX, windowScrollY);
-    }
   }, []);
 
   useLayoutEffect(() => {
@@ -235,36 +318,98 @@ function StepTextarea({
   }, [value, adjustHeight]);
 
   useEffect(() => {
+    if (SUPPORTS_FIELD_SIZING) return;
     const el = ref.current;
     if (!el) return;
-
-    let cancelled = false;
     let prevWidth = el.clientWidth;
     const observer =
       typeof ResizeObserver !== "undefined"
         ? new ResizeObserver((entries) => {
             const nextWidth = entries[0]?.contentRect.width ?? el.clientWidth;
-            if (Math.abs(nextWidth - prevWidth) > 0.5) {
+            if (Math.abs(nextWidth - prevWidth) > 1) {
               prevWidth = nextWidth;
               adjustHeight();
             }
           })
         : null;
     observer?.observe(el);
-
-    if (typeof document !== "undefined" && document.fonts?.ready) {
-      document.fonts.ready.then(() => {
-        if (!cancelled) adjustHeight();
-      });
-    }
-
-    return () => {
-      cancelled = true;
-      observer?.disconnect();
-    };
+    return () => observer?.disconnect();
   }, [adjustHeight]);
 
-  return <textarea ref={ref} value={value} {...props} />;
+  return (
+    <textarea
+      ref={ref}
+      value={value}
+      className={`${SUPPORTS_FIELD_SIZING ? "[field-sizing:content] min-h-[68px]" : ""} ${className}`}
+      {...props}
+    />
+  );
+}
+
+interface FormSnapshot {
+  title: string;
+  description: string;
+  cuisine: string;
+  mealType: string;
+  cookHours: string;
+  cookMinutes: string;
+  servingsText: string;
+  imageUrl: string;
+  notes: string;
+  ingredientsSig: string;
+  instructionsSig: string;
+}
+
+function buildSnapshot(fields: {
+  title: string;
+  description: string;
+  cuisine: string;
+  mealType: string;
+  cookHours: string;
+  cookMinutes: string;
+  servingsText: string;
+  imageUrl: string;
+  notes: string;
+  ingredientSections: EditableIngredientSection<FormIngredient>[];
+  instructionSections: EditableFormInstructionSection[];
+}): FormSnapshot {
+  return {
+    title: fields.title,
+    description: fields.description,
+    cuisine: fields.cuisine,
+    mealType: fields.mealType,
+    cookHours: fields.cookHours,
+    cookMinutes: fields.cookMinutes,
+    servingsText: fields.servingsText,
+    imageUrl: fields.imageUrl,
+    notes: fields.notes,
+    ingredientsSig: JSON.stringify(
+      fields.ingredientSections.map((sec) => [
+        sec.title,
+        sec.items.map((i) => [i.name, i.amountText, i.unit]),
+      ])
+    ),
+    instructionsSig: JSON.stringify(
+      fields.instructionSections.map((sec) => [sec.title, sec.steps.map((s) => s.text)])
+    ),
+  };
+}
+
+function snapshotsEqual(a: FormSnapshot | null, b: FormSnapshot): boolean {
+  if (!a) return true;
+  return (
+    a.title === b.title &&
+    a.description === b.description &&
+    a.cuisine === b.cuisine &&
+    a.mealType === b.mealType &&
+    a.cookHours === b.cookHours &&
+    a.cookMinutes === b.cookMinutes &&
+    a.servingsText === b.servingsText &&
+    a.imageUrl === b.imageUrl &&
+    a.notes === b.notes &&
+    a.ingredientsSig === b.ingredientsSig &&
+    a.instructionsSig === b.instructionsSig
+  );
 }
 
 export default function RecipeFormModal({
@@ -274,9 +419,12 @@ export default function RecipeFormModal({
   editingRecipe,
   formId,
   onSavingChange,
+  onDirtyChange,
   initialTab = "search",
   initialSearchQuery,
   onConsumeInitialSearchQuery,
+  existingRecipeUrls,
+  existingRecipeTitles,
 }: RecipeFormModalProps) {
   const [activeTab, setActiveTab] = useState<AddRecipeTab>(initialTab);
   const [url, setUrl] = useState("");
@@ -291,17 +439,48 @@ export default function RecipeFormModal({
   const [mealType, setMealType] = useState<(typeof MEAL_TYPES)[number] | "">("Main");
   const [cookHours, setCookHours] = useState<string>("");
   const [cookMinutes, setCookMinutes] = useState<string>("30");
+  const [servingsText, setServingsText] = useState<string>("4");
+  const [ingredientSections, setIngredientSections] = useState<
+    EditableIngredientSection<FormIngredient>[]
+  >(() => ingredientsToSections(toFormIngredients(), [], createBlankIngredient));
+  const [instructionSections, setInstructionSections] = useState<
+    EditableFormInstructionSection[]
+  >(() => toFormInstructionSections([""]));
+  const [collapsedIngSections, setCollapsedIngSections] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [collapsedStepSections, setCollapsedStepSections] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [imageUrl, setImageUrl] = useState("");
+  const [coverPreviewError, setCoverPreviewError] = useState(false);
+  const [notes, setNotes] = useState("");
+  const [nutrition, setNutrition] = useState<Recipe["nutrition"]>(undefined);
+  const [isSaving, setIsSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  // Unsaved-changes confirmation modal state
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    onConfirm: () => void;
+  } | null>(null);
 
   const parsedHours = Math.max(0, parseInt(cookHours, 10) || 0);
   const parsedMinutes = Math.max(0, parseInt(cookMinutes, 10) || 0);
   const cookingTime = parsedHours * 60 + parsedMinutes;
+  const servings = Math.max(1, parseInt(servingsText, 10) || 4);
 
   const setCookingTime = (totalMins: number | undefined | null) => {
     const safeTotal = Math.min(5999, Math.max(0, Math.round(totalMins || 0)));
     const hrs = Math.floor(safeTotal / 60);
     const mins = safeTotal % 60;
-    setCookHours(hrs > 0 ? String(hrs) : "");
-    setCookMinutes(mins > 0 ? String(mins) : hrs > 0 ? "" : "30");
+    const nextHrs = hrs > 0 ? String(hrs) : "";
+    const nextMins = mins > 0 ? String(mins) : hrs > 0 ? "" : "30";
+    setCookHours(nextHrs);
+    setCookMinutes(nextMins);
+    return { nextHrs, nextMins };
   };
 
   const handleCookMinutesBlur = () => {
@@ -326,25 +505,6 @@ export default function RecipeFormModal({
     setCookHours(hrs > 0 ? String(hrs) : "");
     setCookMinutes(mins > 0 ? String(mins) : "");
   };
-  const [servings, setServings] = useState<number>(4);
-  const [ingredientSections, setIngredientSections] = useState<
-    EditableIngredientSection<FormIngredient>[]
-  >(() => ingredientsToSections(toFormIngredients(), [], createBlankIngredient));
-  const [instructionSections, setInstructionSections] = useState<
-    EditableInstructionSection[]
-  >(() => instructionsToSections([""]));
-  const [collapsedIngSections, setCollapsedIngSections] = useState<Set<string>>(
-    () => new Set()
-  );
-  const [collapsedStepSections, setCollapsedStepSections] = useState<Set<string>>(
-    () => new Set()
-  );
-  const [imageUrl, setImageUrl] = useState("");
-  const [coverPreviewError, setCoverPreviewError] = useState(false);
-  const [notes, setNotes] = useState("");
-  const [nutrition, setNutrition] = useState<Recipe["nutrition"]>(undefined);
-  const [isSaving, setIsSaving] = useState(false);
-  const [formError, setFormError] = useState<string | null>(null);
 
   const loadSectionsFromRecipe = useCallback(
     (rawIngredients?: Ingredient[] | null, rawInstructions?: string[] | null) => {
@@ -354,12 +514,17 @@ export default function RecipeFormModal({
         (c) => c.title
       );
       const formIngs = toFormIngredients(rawIngredients);
-      setIngredientSections(
-        ingredientsToSections(formIngs, chapterTitles, createBlankIngredient)
+      const nextIngSections = ingredientsToSections(
+        formIngs,
+        chapterTitles,
+        createBlankIngredient
       );
-      setInstructionSections(instructionsToSections(nextInstructions));
+      const nextStepSections = toFormInstructionSections(nextInstructions);
+      setIngredientSections(nextIngSections);
+      setInstructionSections(nextStepSections);
       setCollapsedIngSections(new Set());
       setCollapsedStepSections(new Set());
+      return { nextIngSections, nextStepSections };
     },
     []
   );
@@ -372,12 +537,21 @@ export default function RecipeFormModal({
     isMultiIng && !isMultiStep && !instructionSections[0]?.title.trim();
   const canMirrorToIngredients =
     isMultiStep && !isMultiIng && !ingredientSections[0]?.title.trim();
-  const previewIngredients = ingredientSections.flatMap((s) => s.items);
-  const previewInstructions = instructionSections.flatMap((s) => s.steps);
+  const previewIngredients = useMemo(
+    () => ingredientSections.flatMap((s) => s.items),
+    [ingredientSections]
+  );
+  const previewInstructions = useMemo(
+    () => instructionSections.flatMap((s) => s.steps.map((step) => step.text)),
+    [instructionSections]
+  );
 
   useEffect(() => {
     setCoverPreviewError(false);
   }, [imageUrl]);
+
+  // Memoize sanitized image URL so base64 regex doesn't re-run twice per render
+  const sanitizedCoverUrl = useMemo(() => sanitizeImageOrDataUrl(imageUrl), [imageUrl]);
 
   // Photo upload & stand-in suggestions state
   const [isUploadingImage, setIsUploadingImage] = useState(false);
@@ -391,11 +565,106 @@ export default function RecipeFormModal({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const scrapeAbortRef = useRef<AbortController | null>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
+  const formErrorRef = useRef<HTMLDivElement>(null);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const pendingFocusTitleRef = useRef(false);
   const sectionTitleRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const pendingFocusSectionIdRef = useRef<string | null>(null);
   const standInRequestIdRef = useRef(0);
   const loadedRecipeKeyRef = useRef<string | null | undefined>(undefined);
+  const baselineRef = useRef<FormSnapshot | null>(null);
+
+  const currentSnapshot = useMemo(
+    () =>
+      buildSnapshot({
+        title,
+        description,
+        cuisine,
+        mealType,
+        cookHours,
+        cookMinutes,
+        servingsText,
+        imageUrl,
+        notes,
+        ingredientSections,
+        instructionSections,
+      }),
+    [
+      title,
+      description,
+      cuisine,
+      mealType,
+      cookHours,
+      cookMinutes,
+      servingsText,
+      imageUrl,
+      notes,
+      ingredientSections,
+      instructionSections,
+    ]
+  );
+
+  const isDirty = useMemo(
+    () => !snapshotsEqual(baselineRef.current, currentSnapshot),
+    [currentSnapshot]
+  );
+
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+    if (typeof window !== "undefined") {
+      (window as any).__COOKBOOK_FORM_DIRTY__ = isDirty;
+    }
+    return () => {
+      onDirtyChange?.(false);
+      if (typeof window !== "undefined") {
+        (window as any).__COOKBOOK_FORM_DIRTY__ = false;
+      }
+    };
+  }, [isDirty, onDirtyChange]);
+
+  // Protect browser reload / tab close when form has unsaved edits
+  useEffect(() => {
+    if (!isDirty || isSaving) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+  }, [isDirty, isSaving]);
+
+  useEffect(() => {
+    if (!pendingConfirm) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setPendingConfirm(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [pendingConfirm]);
+
+  const confirmIfDirty = (
+    action: () => void,
+    options?: { title?: string; message?: string; confirmLabel?: string }
+  ) => {
+    if (!isDirty) {
+      action();
+      return;
+    }
+    setPendingConfirm({
+      title: options?.title || "Discard unsaved changes?",
+      message:
+        options?.message ||
+        "You have unsaved edits in the recipe editor. Continuing will replace or discard them.",
+      confirmLabel: options?.confirmLabel || "Discard edits",
+      onConfirm: () => {
+        setPendingConfirm(null);
+        action();
+      },
+    });
+  };
 
   useEffect(() => {
     const targetId = pendingFocusSectionIdRef.current;
@@ -427,7 +696,7 @@ export default function RecipeFormModal({
       pendingFocusTitleRef.current = false;
       const timer = setTimeout(() => {
         titleInputRef.current?.focus();
-      }, 200);
+      }, 180);
       return () => clearTimeout(timer);
     }
   }, [activeTab]);
@@ -470,38 +739,63 @@ export default function RecipeFormModal({
     loadedRecipeKeyRef.current = nextKey;
 
     cancelInFlightScrape();
+    // Invalidate any in-flight stand-in photo fetch from a prior recipe
+    standInRequestIdRef.current += 1;
+    setIsLoadingStandIns(false);
+
     if (editingRecipe) {
-      setTitle(editingRecipe.title || "");
-      setDescription(editingRecipe.description || "");
-      setCuisine(
-        VALID_RECIPE_CUISINES.includes(editingRecipe.cuisine) ? editingRecipe.cuisine : "Other"
+      const nextTitle = editingRecipe.title || "";
+      const nextDesc = editingRecipe.description || "";
+      const nextCuisine = VALID_RECIPE_CUISINES.includes(editingRecipe.cuisine)
+        ? editingRecipe.cuisine
+        : "Other";
+      const nextMealType = normalizeMealType(editingRecipe.mealType);
+      const { nextHrs, nextMins } = setCookingTime(editingRecipe.cookingTime || 30);
+      const nextServingsStr = String(Math.max(1, Math.round(editingRecipe.servings || 4)));
+      const { nextIngSections, nextStepSections } = loadSectionsFromRecipe(
+        editingRecipe.ingredients,
+        editingRecipe.instructions
       );
-      setMealType(normalizeMealType(editingRecipe.mealType));
-      setCookingTime(editingRecipe.cookingTime || 30);
-      setServings(Math.max(1, Math.round(editingRecipe.servings || 4)));
-      loadSectionsFromRecipe(editingRecipe.ingredients, editingRecipe.instructions);
-      setImageUrl(editingRecipe.imageUrl || "");
-      setNotes(editingRecipe.notes || "");
+      const nextImg = editingRecipe.imageUrl || "";
+      const nextNotes = editingRecipe.notes || "";
+
+      setTitle(nextTitle);
+      setDescription(nextDesc);
+      setCuisine(nextCuisine);
+      setMealType(nextMealType);
+      setServingsText(nextServingsStr);
+      setImageUrl(nextImg);
+      setNotes(nextNotes);
       setSourceUrl(sanitizeHttpUrl(editingRecipe.sourceUrl));
       setNutrition(editingRecipe.nutrition);
-      setStandInQuery(editingRecipe.title || "");
+      setStandInQuery(nextTitle);
       setStandInPhotos([]);
       setStandInDiagnostic(null);
       setImageError(null);
       setActiveTab("manual");
 
-      // Automatically pull related stand-in photos when editing a recipe with no uploaded photo
-      if (!editingRecipe.imageUrl && editingRecipe.title) {
-        loadStandInPhotos(editingRecipe.title, editingRecipe.cuisine);
-      }
+      baselineRef.current = buildSnapshot({
+        title: nextTitle,
+        description: nextDesc,
+        cuisine: nextCuisine,
+        mealType: nextMealType,
+        cookHours: nextHrs,
+        cookMinutes: nextMins,
+        servingsText: nextServingsStr,
+        imageUrl: nextImg,
+        notes: nextNotes,
+        ingredientSections: nextIngSections,
+        instructionSections: nextStepSections,
+      });
     } else {
+      const { nextHrs, nextMins } = setCookingTime(30);
+      const { nextIngSections, nextStepSections } = loadSectionsFromRecipe();
+
       setTitle("");
       setDescription("");
       setCuisine("American");
       setMealType("Main");
-      setCookingTime(30);
-      setServings(4);
-      loadSectionsFromRecipe();
+      setServingsText("4");
       setImageUrl("");
       setNotes("");
       setUrl("");
@@ -512,10 +806,24 @@ export default function RecipeFormModal({
       setStandInDiagnostic(null);
       setImageError(null);
       setActiveTab(initialTab);
+
+      baselineRef.current = buildSnapshot({
+        title: "",
+        description: "",
+        cuisine: "American",
+        mealType: "Main",
+        cookHours: nextHrs,
+        cookMinutes: nextMins,
+        servingsText: "4",
+        imageUrl: "",
+        notes: "",
+        ingredientSections: nextIngSections,
+        instructionSections: nextStepSections,
+      });
     }
     setScrapeError(null);
     setFormError(null);
-  }, [editingRecipe, initialTab]);
+  }, [editingRecipe, initialTab, loadSectionsFromRecipe]);
 
   useEffect(() => {
     if (!editingRecipe) {
@@ -541,22 +849,27 @@ export default function RecipeFormModal({
     }
   };
 
-  const populateFormFromRecipe = (incoming: Partial<Recipe>, extraNotes?: string) => {
+  const applyPopulatedRecipe = (incoming: Partial<Recipe>, extraNotes?: string) => {
     cancelInFlightScrape();
     const resolvedTitle = incoming.title || "";
     const resolvedCuisine =
       incoming.cuisine && VALID_RECIPE_CUISINES.includes(incoming.cuisine)
         ? incoming.cuisine
         : "Other";
+    const resolvedMealType = normalizeMealType(incoming.mealType);
+    setCookingTime(incoming.cookingTime || 30);
+    const nextServingsStr = String(Math.max(1, Math.round(incoming.servings || 4)));
+    const nextImg = sanitizeImageOrDataUrl(incoming.imageUrl);
+    const nextNotes = extraNotes ?? stripWebsiteSourceNotes(incoming.notes, incoming.sourceUrl);
+
     setTitle(resolvedTitle);
     setDescription(incoming.description || "");
     setCuisine(resolvedCuisine);
-    setMealType(normalizeMealType(incoming.mealType));
-    setCookingTime(incoming.cookingTime || 30);
-    setServings(Math.max(1, Math.round(incoming.servings || 4)));
+    setMealType(resolvedMealType);
+    setServingsText(nextServingsStr);
     loadSectionsFromRecipe(incoming.ingredients, incoming.instructions);
-    setNotes(extraNotes ?? stripWebsiteSourceNotes(incoming.notes, incoming.sourceUrl));
-    setImageUrl(sanitizeImageOrDataUrl(incoming.imageUrl));
+    setNotes(nextNotes);
+    setImageUrl(nextImg);
     setSourceUrl(sanitizeHttpUrl(incoming.sourceUrl));
     setNutrition(incoming.nutrition);
     setStandInQuery(resolvedTitle);
@@ -564,11 +877,21 @@ export default function RecipeFormModal({
     setStandInDiagnostic(null);
     setImageError(null);
     setFormError(null);
-    if (!incoming.imageUrl && resolvedTitle) {
-      loadStandInPhotos(resolvedTitle, resolvedCuisine);
+
+    // Mark freshly populated draft as dirty relative to empty baseline so accidental discard warns
+    if (!nextImg && resolvedTitle) {
+      void loadStandInPhotos(resolvedTitle, resolvedCuisine);
     }
     pendingFocusTitleRef.current = true;
     setActiveTab("manual");
+  };
+
+  const populateFormFromRecipe = (incoming: Partial<Recipe>, extraNotes?: string) => {
+    confirmIfDirty(() => applyPopulatedRecipe(incoming, extraNotes), {
+      title: "Overwrite your manual draft?",
+      message: "Importing this recipe will replace the edits currently in your manual form.",
+      confirmLabel: "Replace draft",
+    });
   };
 
   const handleSelectTopRecipe = (topRecipe: TopRatedRecipe) => {
@@ -722,7 +1045,7 @@ export default function RecipeFormModal({
       const parsed: Recipe = await response.json();
       if (controller.signal.aborted) return;
 
-      const parsedIngredients =
+      const parsedIngredients: Ingredient[] =
         Array.isArray(parsed.ingredients) && parsed.ingredients.length > 0
           ? parsed.ingredients.map((ing) => ({
               name: String(ing?.name || ""),
@@ -756,41 +1079,33 @@ export default function RecipeFormModal({
           ? parsed.instructions.map((s) => String(s || "")).filter(Boolean)
           : [""];
 
-      setTitle(parsed.title || "");
-      setDescription(parsed.description || "");
-      setCuisine(
-        VALID_RECIPE_CUISINES.includes(parsed.cuisine) ? parsed.cuisine : "Other"
-      );
-      setMealType(normalizeMealType(parsed.mealType));
-      setCookingTime(parsed.cookingTime || 30);
-      setServings(Math.max(1, Math.round(parsed.servings || 4)));
-      loadSectionsFromRecipe(parsedIngredients, parsedInstructions);
       const resolvedSourceUrl = sanitizeHttpUrl(parsed.sourceUrl || normalizedInput);
-      setNotes(stripWebsiteSourceNotes(parsed.notes, resolvedSourceUrl));
-      setImageUrl(sanitizeHttpUrl(parsed.imageUrl));
-      setSourceUrl(resolvedSourceUrl);
-      setNutrition(
+      const cleanNutrition =
         parsed.nutrition &&
-          typeof parsed.nutrition === "object" &&
-          Number.isFinite(parsed.nutrition.calories) &&
-          Number.isFinite(parsed.nutrition.protein) &&
-          Number.isFinite(parsed.nutrition.carbs) &&
-          Number.isFinite(parsed.nutrition.fat)
+        typeof parsed.nutrition === "object" &&
+        Number.isFinite(parsed.nutrition.calories) &&
+        Number.isFinite(parsed.nutrition.protein) &&
+        Number.isFinite(parsed.nutrition.carbs) &&
+        Number.isFinite(parsed.nutrition.fat)
           ? {
               calories: Math.max(0, Math.round(parsed.nutrition.calories)),
               protein: Math.max(0, Math.round(parsed.nutrition.protein)),
               carbs: Math.max(0, Math.round(parsed.nutrition.carbs)),
               fat: Math.max(0, Math.round(parsed.nutrition.fat)),
             }
-          : undefined
+          : undefined;
+
+      populateFormFromRecipe(
+        {
+          ...parsed,
+          ingredients: parsedIngredients,
+          instructions: parsedInstructions.length > 0 ? parsedInstructions : [""],
+          sourceUrl: resolvedSourceUrl,
+          imageUrl: sanitizeHttpUrl(parsed.imageUrl),
+          nutrition: cleanNutrition,
+        },
+        stripWebsiteSourceNotes(parsed.notes, resolvedSourceUrl)
       );
-      setStandInQuery(parsed.title || "");
-      setStandInPhotos([]);
-      setStandInDiagnostic(null);
-      setImageError(null);
-      setFormError(null);
-      pendingFocusTitleRef.current = true;
-      setActiveTab("manual");
     } catch (err: any) {
       if (controller.signal.aborted || err?.name === "AbortError") {
         return;
@@ -838,6 +1153,19 @@ export default function RecipeFormModal({
           : section
       );
     });
+  };
+
+  const handleMoveIngredient = (sectionId: string, itemIndex: number, delta: -1 | 1) => {
+    setIngredientSections((prev) =>
+      prev.map((section) => {
+        if (section.id !== sectionId) return section;
+        const target = itemIndex + delta;
+        if (target < 0 || target >= section.items.length) return section;
+        const nextItems = [...section.items];
+        [nextItems[itemIndex], nextItems[target]] = [nextItems[target], nextItems[itemIndex]];
+        return { ...section, items: nextItems };
+      })
+    );
   };
 
   const handleIngredientChange = (
@@ -987,7 +1315,7 @@ export default function RecipeFormModal({
     setInstructionSections((prev) =>
       prev.map((section) =>
         section.id === sectionId
-          ? { ...section, steps: [...section.steps, ""] }
+          ? { ...section, steps: [...section.steps, createBlankStep()] }
           : section
       )
     );
@@ -1005,12 +1333,25 @@ export default function RecipeFormModal({
     });
   };
 
+  const handleMoveInstruction = (sectionId: string, stepIndex: number, delta: -1 | 1) => {
+    setInstructionSections((prev) =>
+      prev.map((section) => {
+        if (section.id !== sectionId) return section;
+        const target = stepIndex + delta;
+        if (target < 0 || target >= section.steps.length) return section;
+        const nextSteps = [...section.steps];
+        [nextSteps[stepIndex], nextSteps[target]] = [nextSteps[target], nextSteps[stepIndex]];
+        return { ...section, steps: nextSteps };
+      })
+    );
+  };
+
   const handleInstructionChange = (sectionId: string, stepIndex: number, value: string) => {
     setInstructionSections((prev) =>
       prev.map((section) => {
         if (section.id !== sectionId) return section;
         const nextSteps = [...section.steps];
-        nextSteps[stepIndex] = value;
+        nextSteps[stepIndex] = { ...nextSteps[stepIndex], text: value };
         return { ...section, steps: nextSteps };
       })
     );
@@ -1021,7 +1362,7 @@ export default function RecipeFormModal({
     pendingFocusSectionIdRef.current = newId;
     setInstructionSections((prev) => [
       ...prev,
-      { id: newId, title: "", steps: [""] },
+      { id: newId, title: "", steps: [createBlankStep()] },
     ]);
   };
 
@@ -1051,13 +1392,13 @@ export default function RecipeFormModal({
       const idx = prev.findIndex((s) => s.id === sectionId);
       if (idx < 0) return prev;
       const removing = prev[idx];
-      const meaningfulSteps = removing.steps.filter((s) => s.trim() !== "");
+      const meaningfulSteps = removing.steps.filter((s) => s.text.trim() !== "");
       const remaining = prev.filter((s) => s.id !== sectionId);
       const targetIdx = idx > 0 ? idx - 1 : 0;
       const merged = remaining.map((section, rIdx) => {
         if (rIdx !== targetIdx || meaningfulSteps.length === 0) return section;
         const baseSteps =
-          section.steps.length === 1 && section.steps[0].trim() === ""
+          section.steps.length === 1 && section.steps[0].text.trim() === ""
             ? []
             : section.steps;
         return { ...section, steps: [...baseSteps, ...meaningfulSteps] };
@@ -1067,7 +1408,7 @@ export default function RecipeFormModal({
           {
             ...merged[0],
             title: "",
-            steps: merged[0].steps.length > 0 ? merged[0].steps : [""],
+            steps: merged[0].steps.length > 0 ? merged[0].steps : [createBlankStep()],
           },
         ];
       }
@@ -1090,14 +1431,14 @@ export default function RecipeFormModal({
     setInstructionSections((prev) => {
       const fromSection = prev.find((s) => s.id === fromSectionId);
       const movingStep = fromSection?.steps[stepIndex];
-      if (movingStep === undefined) return prev;
+      if (!movingStep) return prev;
       return prev.map((section) => {
         if (section.id === fromSectionId) {
           return { ...section, steps: section.steps.filter((_, i) => i !== stepIndex) };
         }
         if (section.id === toSectionId) {
           const baseSteps =
-            section.steps.length === 1 && section.steps[0].trim() === ""
+            section.steps.length === 1 && section.steps[0].text.trim() === ""
               ? []
               : section.steps;
           return { ...section, steps: [...baseSteps, movingStep] };
@@ -1127,7 +1468,7 @@ export default function RecipeFormModal({
     const nextSections = ingredientSections.map((sec, idx) => ({
       id: createRecipeSectionId("step-sec"),
       title: formatComponentLabel(sec.title) || (idx === 0 ? "Main" : `Part ${idx + 1}`),
-      steps: idx === 0 ? (existingSteps.length > 0 ? existingSteps : [""]) : [""],
+      steps: idx === 0 ? (existingSteps.length > 0 ? existingSteps : [createBlankStep()]) : [createBlankStep()],
     }));
     setInstructionSections(nextSections);
     setCollapsedStepSections(new Set());
@@ -1149,9 +1490,22 @@ export default function RecipeFormModal({
     setCollapsedIngSections(new Set());
   };
 
+  const surfaceFormError = (msg: string) => {
+    setFormError(msg);
+    requestAnimationFrame(() => {
+      formErrorRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim()) return;
+    setFormError(null);
+
+    if (!title.trim()) {
+      surfaceFormError("Please enter a recipe title.");
+      titleInputRef.current?.focus();
+      return;
+    }
 
     const filteredIngredients = flattenIngredientSections<FormIngredient>(ingredientSections)
       .filter((i) => i.name && i.name.trim() !== "")
@@ -1159,7 +1513,7 @@ export default function RecipeFormModal({
         name: i.name.trim(),
         amount: parseIngredientAmount(i.amountText, i.amount),
         unit: i.unit ? i.unit.trim() : "",
-        ...(i.group ? { group: i.group } : {}),
+        ...(i.group?.trim() ? { group: i.group.trim() } : {}),
         ...(typeof i.gramAmount === "number" && Number.isFinite(i.gramAmount) && i.gramAmount > 0
           ? {
               gramAmount: i.gramAmount,
@@ -1178,21 +1532,25 @@ export default function RecipeFormModal({
           : {}),
       }));
 
-    const filteredInstructions = flattenInstructionSections(instructionSections);
+    const filteredInstructions = flattenInstructionSections(
+      toPlainInstructionSections(instructionSections)
+    );
 
-    setFormError(null);
     if (cookingTime <= 0) {
-      setFormError("Please enter a cook time (hours or minutes).");
+      surfaceFormError("Please enter a cook time (hours or minutes).");
       return;
     }
     if (filteredIngredients.length === 0) {
-      setFormError("Please add at least one ingredient.");
+      surfaceFormError("Please add at least one ingredient.");
       return;
     }
     if (filteredInstructions.length === 0) {
-      setFormError("Please add at least one instruction step.");
+      surfaceFormError("Please add at least one instruction step.");
       return;
     }
+
+    const clampedServings = Math.max(1, Math.round(parseInt(servingsText, 10) || 4));
+    setServingsText(String(clampedServings));
 
     setIsSaving(true);
     try {
@@ -1201,8 +1559,8 @@ export default function RecipeFormModal({
         description: description ? description.trim() : "",
         cuisine: VALID_RECIPE_CUISINES.includes(cuisine) ? cuisine : "Other",
         mealType: normalizeMealType(mealType),
-        cookingTime: typeof cookingTime === "number" ? Math.min(5999, Math.max(1, Math.round(cookingTime))) : 30,
-        servings: typeof servings === "number" ? Math.max(1, Math.round(servings)) : 4,
+        cookingTime: Math.min(5999, Math.max(1, Math.round(cookingTime))),
+        servings: clampedServings,
         ingredients: filteredIngredients,
         instructions: filteredInstructions,
         imageUrl: sanitizeImageOrDataUrl(imageUrl),
@@ -1214,10 +1572,11 @@ export default function RecipeFormModal({
         recipeToSave.nutrition = nutrition;
       }
 
+      baselineRef.current = currentSnapshot;
       await onSave(recipeToSave);
     } catch (err) {
       console.error("Error saving recipe:", err);
-      setFormError("Failed to save recipe. Please try again.");
+      surfaceFormError("Failed to save recipe. Please try again.");
     } finally {
       setIsSaving(false);
     }
@@ -1230,11 +1589,24 @@ export default function RecipeFormModal({
     };
   }, [isSaving, onSavingChange]);
 
+  const handleTabKeyDown = (e: React.KeyboardEvent, idx: number) => {
+    let nextIdx: number | null = null;
+    if (e.key === "ArrowRight") nextIdx = (idx + 1) % TAB_ITEMS.length;
+    else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + TAB_ITEMS.length) % TAB_ITEMS.length;
+    else if (e.key === "Home") nextIdx = 0;
+    else if (e.key === "End") nextIdx = TAB_ITEMS.length - 1;
+    if (nextIdx === null) return;
+    e.preventDefault();
+    cancelInFlightScrape();
+    setActiveTab(TAB_ITEMS[nextIdx].id);
+    tabRefs.current[nextIdx]?.focus();
+  };
+
   const renderActionButtons = (submitButtonId: string) => (
     <>
       <button
         type="button"
-        onClick={onClose}
+        onClick={() => confirmIfDirty(onClose)}
         className="h-11 px-5 rounded-full border border-border text-sm font-medium text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer"
       >
         Cancel
@@ -1262,51 +1634,101 @@ export default function RecipeFormModal({
 
   return (
     <div className="w-full max-w-4xl mx-auto space-y-6 pb-12">
-      {/* Mode Switcher */}
+      {/* Unsaved-changes confirmation overlay */}
+      <AnimatePresence>
+        {pendingConfirm && (
+          <div className="fixed inset-0 z-[70] flex items-center justify-center py-4 px-safe-4">
+            <m.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setPendingConfirm(null)}
+              className="absolute inset-0 bg-black/50 backdrop-blur-[2px]"
+            />
+            <m.div
+              role="alertdialog"
+              aria-modal="true"
+              aria-labelledby="unsaved-confirm-title"
+              aria-describedby="unsaved-confirm-desc"
+              initial={{ opacity: 0, scale: 0.96, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 8 }}
+              className="relative z-10 w-full max-w-sm rounded-2xl border border-border bg-card p-6 shadow-2xl space-y-4"
+            >
+              <div className="space-y-1.5">
+                <h3 id="unsaved-confirm-title" className="text-base font-semibold text-foreground">
+                  {pendingConfirm.title}
+                </h3>
+                <p id="unsaved-confirm-desc" className="text-sm text-muted-foreground leading-relaxed">
+                  {pendingConfirm.message}
+                </p>
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setPendingConfirm(null)}
+                  className="h-11 px-4 rounded-full border border-border text-xs font-medium text-foreground hover:bg-secondary cursor-pointer"
+                >
+                  Keep editing
+                </button>
+                <button
+                  type="button"
+                  onClick={pendingConfirm.onConfirm}
+                  className="h-11 px-4 rounded-full bg-red-600 text-white hover:bg-red-700 text-xs font-medium cursor-pointer"
+                >
+                  {pendingConfirm.confirmLabel}
+                </button>
+              </div>
+            </m.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Mode Switcher — zero horizontal overflow on 320px & 768px tablet portrait */}
       {!editingRecipe && (
-        <div className="flex flex-wrap items-center justify-center gap-4 border-b border-border pb-5">
+        <div className="flex justify-center border-b border-border pb-5 max-w-full overflow-x-auto no-scrollbar">
           <div
             role="tablist"
             aria-label="Add recipe method"
-            className="inline-flex items-center p-1 rounded-full bg-secondary border border-border/60 w-full sm:w-auto"
+            className="grid grid-cols-4 lg:inline-flex items-center p-1 rounded-full bg-secondary border border-border/60 w-full lg:w-auto max-w-full"
           >
-            {[
-              { id: "search", label: "Discover", mobileLabel: "Discover", Icon: Search },
-              { id: "scraper", label: "Import URL", mobileLabel: "URL", Icon: Link2 },
-              { id: "manual", label: "Write Manually", mobileLabel: "Manual", Icon: PenTool },
-              { id: "builder", label: "Recipe Builder", mobileLabel: "Builder", Icon: Wand2 },
-            ].map(({ id, label, mobileLabel, Icon }) => {
+            {TAB_ITEMS.map(({ id, label, mobileLabel, Icon }, idx) => {
               const active = activeTab === id;
               return (
                 <button
                   key={id}
+                  ref={(el) => {
+                    tabRefs.current[idx] = el;
+                  }}
                   id={`tab-${id}`}
                   type="button"
                   role="tab"
+                  tabIndex={active ? 0 : -1}
                   aria-selected={active}
                   aria-controls={`panel-${id}`}
+                  onKeyDown={(e) => handleTabKeyDown(e, idx)}
                   onClick={() => {
                     if (id === activeTab) return;
                     cancelInFlightScrape();
-                    setActiveTab(id as AddRecipeTab);
+                    setActiveTab(id);
                   }}
-                  className={`relative flex-1 sm:flex-initial min-h-11 sm:min-h-0 sm:h-9 px-2 sm:px-4 rounded-full text-xs font-medium whitespace-nowrap flex items-center justify-center gap-1 sm:gap-1.5 transition-colors duration-200 cursor-pointer ${
+                  className={`relative min-w-0 min-h-11 [@media(hover:hover)_and_(pointer:fine)]:min-h-0 [@media(hover:hover)_and_(pointer:fine)]:h-9 px-1.5 min-[380px]:px-2.5 lg:px-4 rounded-full text-xs font-medium whitespace-nowrap flex items-center justify-center gap-1 lg:gap-1.5 transition-colors duration-200 cursor-pointer ${
                     active
                       ? "text-background"
                       : "text-muted-foreground hover:text-foreground"
                   }`}
                 >
                   {active && (
-                    <motion.span
+                    <m.span
                       layoutId="add-recipe-tab-pill"
                       transition={{ type: "spring", stiffness: 300, damping: 30, mass: 0.9 }}
                       className="absolute inset-0 rounded-full bg-foreground shadow-xs"
                       aria-hidden="true"
                     />
                   )}
-                  <Icon className="relative z-10 w-3.5 h-3.5 shrink-0" />
-                  <span className="relative z-10 sm:hidden">{mobileLabel}</span>
-                  <span className="relative z-10 hidden sm:inline">{label}</span>
+                  <Icon className="relative z-10 hidden min-[380px]:inline-block w-3.5 h-3.5 shrink-0" />
+                  <span className="relative z-10 lg:hidden truncate">{mobileLabel}</span>
+                  <span className="relative z-10 hidden lg:inline">{label}</span>
                 </button>
               );
             })}
@@ -1317,7 +1739,7 @@ export default function RecipeFormModal({
       {/* Main Content */}
       <AnimatePresence mode="wait">
         {activeTab === "search" && !editingRecipe ? (
-          <motion.div
+          <m.div
             id="panel-search"
             role="tabpanel"
             aria-labelledby="tab-search"
@@ -1330,12 +1752,14 @@ export default function RecipeFormModal({
             <TopRatedSearch
               initialQuery={initialSearchQuery}
               onConsumeInitialQuery={onConsumeInitialSearchQuery}
+              existingRecipeUrls={existingRecipeUrls}
+              existingRecipeTitles={existingRecipeTitles}
               onSelectRecipe={handleSelectTopRecipe}
               onQuickSave={handleQuickSaveTopRecipe}
             />
-          </motion.div>
+          </m.div>
         ) : activeTab === "scraper" && !editingRecipe ? (
-          <motion.div
+          <m.div
             id="panel-scraper"
             role="tabpanel"
             aria-labelledby="tab-scraper"
@@ -1380,7 +1804,7 @@ export default function RecipeFormModal({
                 disabled={isScraping}
                 aria-invalid={Boolean(scrapeError)}
                 aria-describedby={scrapeError ? "scraper-url-error" : undefined}
-                className="w-full sm:flex-1 h-11 px-4 bg-card text-foreground border border-border rounded-full focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring text-base sm:text-sm placeholder:text-muted-foreground"
+                className="w-full sm:flex-1 h-11 px-4 bg-card text-foreground border border-border rounded-full focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring text-base [@media(hover:hover)_and_(pointer:fine)]:text-sm placeholder:text-muted-foreground"
               />
               <button
                 id="draw-recipe-btn"
@@ -1412,9 +1836,9 @@ export default function RecipeFormModal({
                 {scrapeError}
               </div>
             )}
-          </motion.div>
+          </m.div>
         ) : activeTab === "builder" && !editingRecipe ? (
-          <motion.div
+          <m.div
             id="panel-builder"
             role="tabpanel"
             aria-labelledby="tab-builder"
@@ -1435,10 +1859,11 @@ export default function RecipeFormModal({
                 <RecipeBuilderGame onRecipeGenerated={handleGeneratedRecipe} />
               </Suspense>
             </ViewErrorBoundary>
-          </motion.div>
+          </m.div>
         ) : (
-          <motion.form
+          <m.form
             id={formId}
+            noValidate
             role={!editingRecipe ? "tabpanel" : undefined}
             aria-labelledby={!editingRecipe ? "tab-manual" : undefined}
             key="tab-manual-content"
@@ -1449,15 +1874,6 @@ export default function RecipeFormModal({
             onSubmit={handleSubmit}
             className="space-y-8 w-full max-w-3xl mx-auto"
           >
-            {editingRecipe && formError && (
-              <div
-                role="alert"
-                className="p-3.5 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 rounded-xl text-red-700 dark:text-red-400 text-xs"
-              >
-                {formError}
-              </div>
-            )}
-
             {/* Title, Description & Cover Image URL */}
             <div className="space-y-4">
               <div>
@@ -1471,11 +1887,13 @@ export default function RecipeFormModal({
                   ref={titleInputRef}
                   id="recipe-title-input"
                   type="text"
-                  required
                   placeholder="e.g. Black Pepper Chicken Club Sandwich"
                   value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  className="w-full h-11 px-4 bg-card text-foreground border border-border rounded-xl focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring text-base sm:text-sm placeholder:text-muted-foreground"
+                  onChange={(e) => {
+                    setTitle(e.target.value);
+                    if (formError) setFormError(null);
+                  }}
+                  className="w-full h-11 px-4 bg-card text-foreground border border-border rounded-xl focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring text-base [@media(hover:hover)_and_(pointer:fine)]:text-sm placeholder:text-muted-foreground"
                 />
               </div>
 
@@ -1492,7 +1910,7 @@ export default function RecipeFormModal({
                   placeholder="What makes this dish great..."
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
-                  className="w-full min-h-[88px] px-4 py-2.5 bg-card text-foreground border border-border rounded-xl focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring text-base sm:text-sm leading-relaxed resize-y placeholder:text-muted-foreground"
+                  className="w-full min-h-[88px] px-4 py-2.5 bg-card text-foreground border border-border rounded-xl focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring text-base [@media(hover:hover)_and_(pointer:fine)]:text-sm leading-relaxed resize-y placeholder:text-muted-foreground"
                 />
               </div>
 
@@ -1513,12 +1931,12 @@ export default function RecipeFormModal({
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     {/* Hours Stepper */}
-                    <div className="inline-flex items-center h-10 rounded-xl border border-border bg-card overflow-hidden focus-within:ring-2 focus-within:ring-ring/20">
+                    <div className="inline-flex items-center h-[46px] [@media(hover:hover)_and_(pointer:fine)]:h-10 rounded-xl border border-border bg-card overflow-hidden focus-within:ring-2 focus-within:ring-ring/20">
                       <button
                         type="button"
                         onClick={() => stepCookHours(-1)}
                         disabled={parsedHours <= 0}
-                        className="w-9 h-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary disabled:opacity-30 transition-colors cursor-pointer"
+                        className="w-11 [@media(hover:hover)_and_(pointer:fine)]:w-9 h-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary disabled:opacity-30 transition-colors cursor-pointer"
                         aria-label="Decrease cook time hours"
                       >
                         <Minus className="w-3.5 h-3.5" />
@@ -1541,7 +1959,7 @@ export default function RecipeFormModal({
                               setCookHours(num === 0 ? "" : String(num));
                             }
                           }}
-                          className="w-8 sm:w-7 h-full bg-transparent text-right text-base sm:text-sm font-medium text-foreground tabular-nums focus:outline-none placeholder:text-muted-foreground/50 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                          className="w-8 sm:w-7 h-full bg-transparent text-right text-base [@media(hover:hover)_and_(pointer:fine)]:text-sm font-medium text-foreground tabular-nums focus:outline-none placeholder:text-muted-foreground/50 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                           aria-label="Cook time hours"
                         />
                         <span className="text-xs text-muted-foreground select-none">
@@ -1552,7 +1970,7 @@ export default function RecipeFormModal({
                         type="button"
                         onClick={() => stepCookHours(1)}
                         disabled={parsedHours >= 99}
-                        className="w-9 h-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary disabled:opacity-30 transition-colors cursor-pointer"
+                        className="w-11 [@media(hover:hover)_and_(pointer:fine)]:w-9 h-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary disabled:opacity-30 transition-colors cursor-pointer"
                         aria-label="Increase cook time hours"
                       >
                         <Plus className="w-3.5 h-3.5" />
@@ -1560,12 +1978,12 @@ export default function RecipeFormModal({
                     </div>
 
                     {/* Minutes Stepper */}
-                    <div className="inline-flex items-center h-10 rounded-xl border border-border bg-card overflow-hidden focus-within:ring-2 focus-within:ring-ring/20">
+                    <div className="inline-flex items-center h-[46px] [@media(hover:hover)_and_(pointer:fine)]:h-10 rounded-xl border border-border bg-card overflow-hidden focus-within:ring-2 focus-within:ring-ring/20">
                       <button
                         type="button"
                         onClick={() => stepCookMinutes(-5)}
                         disabled={cookingTime <= 0}
-                        className="w-9 h-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary disabled:opacity-30 transition-colors cursor-pointer"
+                        className="w-11 [@media(hover:hover)_and_(pointer:fine)]:w-9 h-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary disabled:opacity-30 transition-colors cursor-pointer"
                         aria-label="Decrease cook time by 5 minutes"
                       >
                         <Minus className="w-3.5 h-3.5" />
@@ -1588,7 +2006,7 @@ export default function RecipeFormModal({
                             }
                           }}
                           onBlur={handleCookMinutesBlur}
-                          className="w-8 sm:w-7 h-full bg-transparent text-right text-base sm:text-sm font-medium text-foreground tabular-nums focus:outline-none placeholder:text-muted-foreground/50 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                          className="w-8 sm:w-7 h-full bg-transparent text-right text-base [@media(hover:hover)_and_(pointer:fine)]:text-sm font-medium text-foreground tabular-nums focus:outline-none placeholder:text-muted-foreground/50 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                           aria-label="Cook time minutes"
                         />
                         <span className="text-xs text-muted-foreground select-none">
@@ -1598,7 +2016,7 @@ export default function RecipeFormModal({
                       <button
                         type="button"
                         onClick={() => stepCookMinutes(5)}
-                        className="w-9 h-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer"
+                        className="w-11 [@media(hover:hover)_and_(pointer:fine)]:w-9 h-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer"
                         aria-label="Increase cook time by 5 minutes"
                       >
                         <Plus className="w-3.5 h-3.5" />
@@ -1613,7 +2031,7 @@ export default function RecipeFormModal({
                           key={preset.mins}
                           type="button"
                           onClick={() => setCookingTime(preset.mins)}
-                          className={`h-6 px-2.5 rounded-full text-[11px] font-medium tabular-nums transition-colors cursor-pointer ${
+                          className={`min-h-11 [@media(hover:hover)_and_(pointer:fine)]:min-h-0 [@media(hover:hover)_and_(pointer:fine)]:h-7 px-3 rounded-full text-xs [@media(hover:hover)_and_(pointer:fine)]:text-[11px] font-medium tabular-nums transition-colors cursor-pointer ${
                             active
                               ? "bg-foreground text-background"
                               : "bg-secondary text-muted-foreground hover:text-foreground"
@@ -1626,6 +2044,7 @@ export default function RecipeFormModal({
                   </div>
                 </div>
 
+                {/* Servings Stepper with string draft state (no backspace-to-1 glitch) */}
                 <div className="shrink-0 space-y-2">
                   <label
                     htmlFor="recipe-servings-input"
@@ -1633,30 +2052,37 @@ export default function RecipeFormModal({
                   >
                     Servings
                   </label>
-                  <div className="inline-flex items-center h-10 rounded-xl border border-border bg-card overflow-hidden focus-within:ring-2 focus-within:ring-ring/20">
+                  <div className="inline-flex items-center h-[46px] [@media(hover:hover)_and_(pointer:fine)]:h-10 rounded-xl border border-border bg-card overflow-hidden focus-within:ring-2 focus-within:ring-ring/20">
                     <button
                       type="button"
-                      onClick={() => setServings((s) => Math.max(1, (s || 1) - 1))}
+                      onClick={() => setServingsText(String(Math.max(1, servings - 1)))}
                       disabled={servings <= 1}
-                      className="w-9 h-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary disabled:opacity-30 transition-colors cursor-pointer"
+                      className="w-11 [@media(hover:hover)_and_(pointer:fine)]:w-9 h-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary disabled:opacity-30 transition-colors cursor-pointer"
                       aria-label="Decrease servings"
                     >
                       <Minus className="w-3.5 h-3.5" />
                     </button>
                     <input
                       id="recipe-servings-input"
-                      type="number"
+                      type="text"
                       inputMode="numeric"
-                      min={1}
-                      required
-                      value={servings}
-                      onChange={(e) => setServings(Math.max(1, parseInt(e.target.value, 10) || 1))}
-                      className="w-16 h-full bg-transparent text-center text-base sm:text-sm font-medium text-foreground tabular-nums focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                      value={servingsText}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        if (/^\d*$/.test(raw) && raw.length <= 3) {
+                          setServingsText(raw);
+                        }
+                      }}
+                      onBlur={() => {
+                        const clamped = Math.max(1, parseInt(servingsText, 10) || 1);
+                        setServingsText(String(clamped));
+                      }}
+                      className="w-16 h-full bg-transparent text-center text-base [@media(hover:hover)_and_(pointer:fine)]:text-sm font-medium text-foreground tabular-nums focus:outline-none"
                     />
                     <button
                       type="button"
-                      onClick={() => setServings((s) => (s || 1) + 1)}
-                      className="w-9 h-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer"
+                      onClick={() => setServingsText(String(servings + 1))}
+                      className="w-11 [@media(hover:hover)_and_(pointer:fine)]:w-9 h-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer"
                       aria-label="Increase servings"
                     >
                       <Plus className="w-3.5 h-3.5" />
@@ -1681,7 +2107,7 @@ export default function RecipeFormModal({
                   <button
                     type="button"
                     onClick={() => setImageUrl("")}
-                    className="text-xs font-medium text-muted-foreground hover:text-red-600 dark:hover:text-red-400 transition-colors flex items-center gap-1 cursor-pointer shrink-0"
+                    className="min-h-11 [@media(hover:hover)_and_(pointer:fine)]:min-h-0 px-2 text-xs font-medium text-muted-foreground hover:text-red-600 dark:hover:text-red-400 transition-colors flex items-center gap-1 cursor-pointer shrink-0"
                   >
                     <X className="w-3.5 h-3.5" />
                     <span>Remove photo</span>
@@ -1693,11 +2119,12 @@ export default function RecipeFormModal({
                 {/* 4:5 Cover Preview */}
                 <div className="sm:col-span-4">
                   <div className="relative aspect-[4/5] w-40 sm:w-full max-w-[190px] rounded-xl overflow-hidden border border-border bg-muted">
-                    {sanitizeImageOrDataUrl(imageUrl) && !coverPreviewError ? (
+                    {sanitizedCoverUrl && !coverPreviewError ? (
                       <img
-                        src={sanitizeImageOrDataUrl(imageUrl)}
+                        src={sanitizedCoverUrl}
                         alt={title || "Recipe preview"}
                         referrerPolicy="no-referrer"
+                        decoding="async"
                         onError={() => setCoverPreviewError(true)}
                         className="w-full h-full object-cover"
                       />
@@ -1763,7 +2190,7 @@ export default function RecipeFormModal({
                         type="button"
                         onClick={() => fileInputRef.current?.click()}
                         disabled={isUploadingImage}
-                        className="h-9 px-4 rounded-full bg-foreground text-background text-xs font-medium hover:opacity-85 transition-opacity shrink-0 cursor-pointer disabled:opacity-50"
+                        className="h-11 [@media(hover:hover)_and_(pointer:fine)]:h-9 px-4 rounded-full bg-foreground text-background text-xs font-medium hover:opacity-85 transition-opacity shrink-0 cursor-pointer disabled:opacity-50"
                       >
                         Choose File
                       </button>
@@ -1790,7 +2217,7 @@ export default function RecipeFormModal({
                       placeholder="https://..."
                       value={imageUrl.startsWith("data:") ? "" : imageUrl}
                       onChange={(e) => setImageUrl(e.target.value)}
-                      className="w-full h-10 sm:h-9 px-3 bg-card text-foreground border border-border rounded-xl text-base sm:text-xs focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring placeholder:text-muted-foreground"
+                      className="w-full h-11 [@media(hover:hover)_and_(pointer:fine)]:h-9 px-3 bg-card text-foreground border border-border rounded-xl text-base [@media(hover:hover)_and_(pointer:fine)]:text-xs focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring placeholder:text-muted-foreground"
                     />
                   </div>
                 </div>
@@ -1819,13 +2246,13 @@ export default function RecipeFormModal({
                         }
                       }}
                       placeholder={title || "Search dish name..."}
-                      className="flex-1 min-w-0 sm:w-48 h-9 sm:h-8 px-3 rounded-full bg-background border border-border text-base sm:text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring"
+                      className="flex-1 min-w-0 sm:w-48 h-11 [@media(hover:hover)_and_(pointer:fine)]:h-8 px-3 rounded-full bg-background border border-border text-base [@media(hover:hover)_and_(pointer:fine)]:text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring"
                     />
                     <button
                       type="button"
                       onClick={() => loadStandInPhotos(standInQuery || title, cuisine, true)}
                       disabled={isLoadingStandIns || !(standInQuery.trim() || title.trim())}
-                      className="h-9 sm:h-8 px-3 rounded-full border border-border bg-background hover:bg-secondary text-xs font-medium text-foreground transition-colors flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-40"
+                      className="h-11 [@media(hover:hover)_and_(pointer:fine)]:h-8 px-3.5 rounded-full border border-border bg-background hover:bg-secondary text-xs font-medium text-foreground transition-colors flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-40"
                     >
                       {isLoadingStandIns ? (
                         <Loader2 className="w-3 h-3 animate-spin" />
@@ -1876,6 +2303,8 @@ export default function RecipeFormModal({
                               src={effectiveUrl}
                               alt={photo.label}
                               referrerPolicy="no-referrer"
+                              loading="lazy"
+                              decoding="async"
                               onError={() => {
                                 if (photo.fallbackUrl && !fallbackStandIns.has(photo.url)) {
                                   setFallbackStandIns((prev) => new Set(prev).add(photo.url));
@@ -1886,7 +2315,7 @@ export default function RecipeFormModal({
                               className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
                             />
                             {photo.source && (
-                              <span className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 via-black/40 to-transparent px-1.5 pb-1 pt-3 text-[9px] font-medium text-white/95 truncate opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none text-left">
+                              <span className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/45 to-transparent px-1.5 pb-1 pt-3 text-[11px] font-medium text-white/95 truncate opacity-90 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 transition-opacity pointer-events-none text-left">
                                 {photo.source}
                               </span>
                             )}
@@ -1912,7 +2341,7 @@ export default function RecipeFormModal({
               </div>
             </div>
 
-            {/* Category & Cuisine Pills */}
+            {/* Category & Cuisine Pills (>=44px touch height) */}
             <div className="space-y-4 pt-2 border-t border-border">
               <div>
                 <span className="text-xs font-medium text-muted-foreground block mb-2">
@@ -1927,7 +2356,7 @@ export default function RecipeFormModal({
                         type="button"
                         aria-pressed={selected}
                         onClick={() => setMealType(t as any)}
-                        className={`h-8 px-3.5 rounded-full text-xs font-semibold transition-all cursor-pointer ${getMealTypeButtonColor(
+                        className={`min-h-11 [@media(hover:hover)_and_(pointer:fine)]:min-h-0 [@media(hover:hover)_and_(pointer:fine)]:h-8 px-3.5 rounded-full text-xs font-semibold transition-all cursor-pointer ${getMealTypeButtonColor(
                           t,
                           selected
                         )}`}
@@ -1950,7 +2379,7 @@ export default function RecipeFormModal({
                       type="button"
                       aria-pressed={cuisine === c}
                       onClick={() => setCuisine(c)}
-                      className={`h-8 px-3.5 rounded-full text-xs font-medium transition-colors cursor-pointer ${
+                      className={`min-h-11 [@media(hover:hover)_and_(pointer:fine)]:min-h-0 [@media(hover:hover)_and_(pointer:fine)]:h-8 px-3.5 rounded-full text-xs font-medium transition-colors cursor-pointer ${
                         cuisine === c
                           ? "bg-foreground text-background"
                           : "bg-secondary text-muted-foreground hover:text-foreground"
@@ -1963,7 +2392,7 @@ export default function RecipeFormModal({
               </div>
             </div>
 
-            {/* Ingredients */}
+            {/* Ingredients (with visible/editable component sections + row reordering) */}
             <div className="space-y-3 pt-4 border-t border-border">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -1976,7 +2405,7 @@ export default function RecipeFormModal({
                     </span>
                   )}
                 </div>
-                <div className="flex items-center gap-3">
+                <div className="flex items-center gap-2">
                   {isMultiIng && (
                     <button
                       type="button"
@@ -1989,7 +2418,7 @@ export default function RecipeFormModal({
                           );
                         }
                       }}
-                      className="text-xs font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                      className="min-h-11 [@media(hover:hover)_and_(pointer:fine)]:min-h-0 px-2 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
                     >
                       {collapsedIngSections.size === ingredientSections.length
                         ? "Expand all"
@@ -2000,7 +2429,7 @@ export default function RecipeFormModal({
                     id="add-ingredient-section-btn"
                     type="button"
                     onClick={handleAddIngredientSection}
-                    className="text-xs font-medium text-foreground hover:opacity-75 flex items-center gap-1 cursor-pointer"
+                    className="min-h-11 [@media(hover:hover)_and_(pointer:fine)]:min-h-0 [@media(hover:hover)_and_(pointer:fine)]:h-8 px-3 rounded-full border border-border text-xs font-medium text-foreground hover:bg-secondary flex items-center gap-1 cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>Add Section</span>
@@ -2020,7 +2449,7 @@ export default function RecipeFormModal({
                   <button
                     type="button"
                     onClick={handleMirrorSectionsToIngredients}
-                    className="font-medium text-foreground hover:underline cursor-pointer shrink-0"
+                    className="min-h-11 [@media(hover:hover)_and_(pointer:fine)]:min-h-0 font-medium text-foreground hover:underline cursor-pointer shrink-0"
                   >
                     Match Method sections
                   </button>
@@ -2031,7 +2460,7 @@ export default function RecipeFormModal({
                 <>
                   <div className="space-y-2">
                     {ingredientSections[0]?.items.map((ingredient, index) => (
-                      <div key={index} className="flex flex-col sm:flex-row gap-2 sm:items-center">
+                      <div key={ingredient._uid} className="flex flex-col sm:flex-row gap-2 sm:items-center">
                         <input
                           type="text"
                           aria-label={`Ingredient ${index + 1} name`}
@@ -2040,22 +2469,22 @@ export default function RecipeFormModal({
                           onChange={(e) =>
                             handleIngredientChange(ingredientSections[0].id, index, "name", e.target.value)
                           }
-                          className="w-full sm:flex-1 h-11 sm:h-10 px-3.5 bg-card text-foreground border border-border rounded-xl text-base sm:text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring"
+                          className="w-full sm:flex-1 h-11 [@media(hover:hover)_and_(pointer:fine)]:h-10 px-3.5 bg-card text-foreground border border-border rounded-xl text-base [@media(hover:hover)_and_(pointer:fine)]:text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring"
                         />
-                        <div className="flex gap-2 items-center">
+                        <div className="flex gap-1.5 items-center">
                           <input
                             type="text"
-                            inputMode="decimal"
+                            inputMode="text"
                             aria-label={`Ingredient ${index + 1} quantity`}
-                            placeholder="Qty"
+                            placeholder="Qty (e.g. 1/2)"
                             value={ingredient.amountText}
                             onChange={(e) => {
                               const raw = e.target.value;
-                              if (/^[0-9./\s]*$/.test(raw)) {
+                              if (ALLOWED_AMOUNT_RE.test(raw)) {
                                 handleIngredientChange(ingredientSections[0].id, index, "amountText", raw);
                               }
                             }}
-                            className="w-20 h-11 sm:h-10 px-2.5 bg-card text-foreground border border-border rounded-xl text-base sm:text-sm text-center tabular-nums placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring"
+                            className="w-24 h-11 [@media(hover:hover)_and_(pointer:fine)]:h-10 px-2.5 bg-card text-foreground border border-border rounded-xl text-base [@media(hover:hover)_and_(pointer:fine)]:text-sm text-center tabular-nums placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring"
                           />
                           <input
                             type="text"
@@ -2065,13 +2494,33 @@ export default function RecipeFormModal({
                             onChange={(e) =>
                               handleIngredientChange(ingredientSections[0].id, index, "unit", e.target.value)
                             }
-                            className="flex-1 min-w-0 sm:w-28 h-11 sm:h-10 px-3 bg-card text-foreground border border-border rounded-xl text-base sm:text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring"
+                            className="flex-1 min-w-0 sm:w-28 h-11 [@media(hover:hover)_and_(pointer:fine)]:h-10 px-3 bg-card text-foreground border border-border rounded-xl text-base [@media(hover:hover)_and_(pointer:fine)]:text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring"
                           />
+                          <button
+                            type="button"
+                            onClick={() => handleMoveIngredient(ingredientSections[0].id, index, -1)}
+                            disabled={index === 0}
+                            className="w-11 h-11 [@media(hover:hover)_and_(pointer:fine)]:w-8 [@media(hover:hover)_and_(pointer:fine)]:h-8 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary disabled:opacity-20 cursor-pointer shrink-0"
+                            aria-label={`Move ingredient ${index + 1} up`}
+                            title="Move up"
+                          >
+                            <ArrowUp className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleMoveIngredient(ingredientSections[0].id, index, 1)}
+                            disabled={index === ingredientSections[0].items.length - 1}
+                            className="w-11 h-11 [@media(hover:hover)_and_(pointer:fine)]:w-8 [@media(hover:hover)_and_(pointer:fine)]:h-8 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary disabled:opacity-20 cursor-pointer shrink-0"
+                            aria-label={`Move ingredient ${index + 1} down`}
+                            title="Move down"
+                          >
+                            <ArrowDown className="w-3.5 h-3.5" />
+                          </button>
                           <button
                             type="button"
                             onClick={() => handleRemoveIngredient(ingredientSections[0].id, index)}
                             disabled={totalIngredients <= 1}
-                            className="w-9 h-9 rounded-full flex items-center justify-center text-muted-foreground hover:text-red-500 hover:bg-secondary disabled:opacity-20 cursor-pointer shrink-0"
+                            className="w-11 h-11 [@media(hover:hover)_and_(pointer:fine)]:w-8 [@media(hover:hover)_and_(pointer:fine)]:h-8 rounded-full flex items-center justify-center text-muted-foreground hover:text-red-500 hover:bg-secondary disabled:opacity-20 cursor-pointer shrink-0"
                             aria-label={`Remove ingredient ${index + 1}`}
                           >
                             <Trash2 className="w-4 h-4" />
@@ -2085,7 +2534,7 @@ export default function RecipeFormModal({
                     id="add-ingredient-btn"
                     type="button"
                     onClick={() => handleAddIngredient(ingredientSections[0].id)}
-                    className="w-full h-10 rounded-xl border border-dashed border-border hover:border-foreground/30 hover:bg-secondary/50 text-xs font-medium text-muted-foreground hover:text-foreground flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    className="w-full h-11 [@media(hover:hover)_and_(pointer:fine)]:h-10 rounded-xl border border-dashed border-border hover:border-foreground/30 hover:bg-secondary/50 text-xs font-medium text-muted-foreground hover:text-foreground flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>Add Ingredient</span>
@@ -2101,13 +2550,13 @@ export default function RecipeFormModal({
                         key={section.id}
                         className="rounded-2xl border border-border bg-card/70 overflow-hidden"
                       >
-                        <div className="px-3 py-2.5 bg-secondary/55 flex items-center gap-2">
+                        <div className="px-3 py-2 bg-secondary/55 flex items-center gap-1.5">
                           <button
                             type="button"
                             aria-expanded={!isCollapsed}
                             aria-label={`${isCollapsed ? "Expand" : "Collapse"} ingredient section ${sIdx + 1}`}
                             onClick={() => toggleIngSectionCollapsed(section.id)}
-                            className="w-7 h-7 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-background/60 transition-colors cursor-pointer shrink-0"
+                            className="w-11 h-11 [@media(hover:hover)_and_(pointer:fine)]:w-7 [@media(hover:hover)_and_(pointer:fine)]:h-7 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-background/60 transition-colors cursor-pointer shrink-0"
                           >
                             <ChevronDown
                               className={`w-4 h-4 transition-transform duration-200 ${
@@ -2131,7 +2580,7 @@ export default function RecipeFormModal({
                             onChange={(e) =>
                               handleIngredientSectionTitleChange(section.id, e.target.value)
                             }
-                            className="flex-1 min-w-0 h-8 px-2.5 rounded-lg bg-transparent hover:bg-background/50 focus:bg-background text-sm font-semibold text-foreground placeholder:text-muted-foreground/70 focus:outline-none focus:ring-2 focus:ring-ring transition-colors"
+                            className="flex-1 min-w-0 h-10 [@media(hover:hover)_and_(pointer:fine)]:h-8 px-2.5 rounded-lg bg-transparent hover:bg-background/50 focus:bg-background text-base [@media(hover:hover)_and_(pointer:fine)]:text-sm font-semibold text-foreground placeholder:text-muted-foreground/70 focus:outline-none focus:ring-2 focus:ring-ring transition-colors"
                           />
                           <span className="text-[11px] font-mono tabular-nums px-2 py-0.5 rounded-full bg-card/80 text-muted-foreground border border-border/70 shrink-0">
                             {section.items.length}
@@ -2142,7 +2591,7 @@ export default function RecipeFormModal({
                               onClick={() => handleMoveIngredientSection(section.id, -1)}
                               disabled={sIdx === 0}
                               aria-label={`Move ingredient section ${sIdx + 1} up`}
-                              className="w-7 h-7 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-background/60 disabled:opacity-25 cursor-pointer"
+                              className="w-11 h-11 [@media(hover:hover)_and_(pointer:fine)]:w-7 [@media(hover:hover)_and_(pointer:fine)]:h-7 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-background/60 disabled:opacity-25 cursor-pointer"
                             >
                               <ChevronUp className="w-3.5 h-3.5" />
                             </button>
@@ -2151,7 +2600,7 @@ export default function RecipeFormModal({
                               onClick={() => handleMoveIngredientSection(section.id, 1)}
                               disabled={sIdx === ingredientSections.length - 1}
                               aria-label={`Move ingredient section ${sIdx + 1} down`}
-                              className="w-7 h-7 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-background/60 disabled:opacity-25 cursor-pointer"
+                              className="w-11 h-11 [@media(hover:hover)_and_(pointer:fine)]:w-7 [@media(hover:hover)_and_(pointer:fine)]:h-7 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-background/60 disabled:opacity-25 cursor-pointer"
                             >
                               <ChevronDown className="w-3.5 h-3.5" />
                             </button>
@@ -2164,7 +2613,7 @@ export default function RecipeFormModal({
                                   : "Remove empty section"
                               }
                               aria-label={`Remove ingredient section ${sIdx + 1}`}
-                              className="w-7 h-7 rounded-full flex items-center justify-center text-muted-foreground hover:text-red-500 hover:bg-background/60 cursor-pointer"
+                              className="w-11 h-11 [@media(hover:hover)_and_(pointer:fine)]:w-7 [@media(hover:hover)_and_(pointer:fine)]:h-7 rounded-full flex items-center justify-center text-muted-foreground hover:text-red-500 hover:bg-background/60 cursor-pointer"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -2180,7 +2629,7 @@ export default function RecipeFormModal({
                             ) : (
                               section.items.map((ingredient, index) => (
                                 <div
-                                  key={index}
+                                  key={ingredient._uid}
                                   className="flex flex-col sm:flex-row gap-2 sm:items-center"
                                 >
                                   <input
@@ -2191,22 +2640,22 @@ export default function RecipeFormModal({
                                     onChange={(e) =>
                                       handleIngredientChange(section.id, index, "name", e.target.value)
                                     }
-                                    className="w-full sm:flex-1 h-11 sm:h-10 px-3.5 bg-card text-foreground border border-border rounded-xl text-base sm:text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring"
+                                    className="w-full sm:flex-1 h-11 [@media(hover:hover)_and_(pointer:fine)]:h-10 px-3.5 bg-card text-foreground border border-border rounded-xl text-base [@media(hover:hover)_and_(pointer:fine)]:text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring"
                                   />
                                   <div className="flex gap-1.5 items-center">
                                     <input
                                       type="text"
-                                      inputMode="decimal"
+                                      inputMode="text"
                                       aria-label={`${section.title || `Section ${sIdx + 1}`} ingredient ${index + 1} quantity`}
                                       placeholder="Qty"
                                       value={ingredient.amountText}
                                       onChange={(e) => {
                                         const raw = e.target.value;
-                                        if (/^[0-9./\s]*$/.test(raw)) {
+                                        if (ALLOWED_AMOUNT_RE.test(raw)) {
                                           handleIngredientChange(section.id, index, "amountText", raw);
                                         }
                                       }}
-                                      className="w-18 h-11 sm:h-10 px-2 bg-card text-foreground border border-border rounded-xl text-base sm:text-sm text-center tabular-nums placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring"
+                                      className="w-20 h-11 [@media(hover:hover)_and_(pointer:fine)]:h-10 px-2 bg-card text-foreground border border-border rounded-xl text-base [@media(hover:hover)_and_(pointer:fine)]:text-sm text-center tabular-nums placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring"
                                     />
                                     <input
                                       type="text"
@@ -2216,8 +2665,28 @@ export default function RecipeFormModal({
                                       onChange={(e) =>
                                         handleIngredientChange(section.id, index, "unit", e.target.value)
                                       }
-                                      className="flex-1 min-w-0 sm:w-24 h-11 sm:h-10 px-2.5 bg-card text-foreground border border-border rounded-xl text-base sm:text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring"
+                                      className="flex-1 min-w-0 sm:w-24 h-11 [@media(hover:hover)_and_(pointer:fine)]:h-10 px-2.5 bg-card text-foreground border border-border rounded-xl text-base [@media(hover:hover)_and_(pointer:fine)]:text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring"
                                     />
+                                    <button
+                                      type="button"
+                                      onClick={() => handleMoveIngredient(section.id, index, -1)}
+                                      disabled={index === 0}
+                                      className="w-11 h-11 [@media(hover:hover)_and_(pointer:fine)]:w-8 [@media(hover:hover)_and_(pointer:fine)]:h-8 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary disabled:opacity-20 cursor-pointer shrink-0"
+                                      aria-label={`Move ${ingredient.name || `ingredient ${index + 1}`} up`}
+                                      title="Move up"
+                                    >
+                                      <ArrowUp className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleMoveIngredient(section.id, index, 1)}
+                                      disabled={index === section.items.length - 1}
+                                      className="w-11 h-11 [@media(hover:hover)_and_(pointer:fine)]:w-8 [@media(hover:hover)_and_(pointer:fine)]:h-8 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary disabled:opacity-20 cursor-pointer shrink-0"
+                                      aria-label={`Move ${ingredient.name || `ingredient ${index + 1}`} down`}
+                                      title="Move down"
+                                    >
+                                      <ArrowDown className="w-3.5 h-3.5" />
+                                    </button>
                                     <SectionMoveButton
                                       currentSectionId={section.id}
                                       sections={ingredientSections}
@@ -2230,7 +2699,7 @@ export default function RecipeFormModal({
                                       type="button"
                                       onClick={() => handleRemoveIngredient(section.id, index)}
                                       disabled={totalIngredients <= 1}
-                                      className="w-8 h-8 rounded-full flex items-center justify-center text-muted-foreground hover:text-red-500 hover:bg-secondary disabled:opacity-20 cursor-pointer shrink-0"
+                                      className="w-11 h-11 [@media(hover:hover)_and_(pointer:fine)]:w-8 [@media(hover:hover)_and_(pointer:fine)]:h-8 rounded-full flex items-center justify-center text-muted-foreground hover:text-red-500 hover:bg-secondary disabled:opacity-20 cursor-pointer shrink-0"
                                       aria-label={`Remove ${ingredient.name || `ingredient ${index + 1}`}`}
                                     >
                                       <Trash2 className="w-3.5 h-3.5" />
@@ -2244,7 +2713,7 @@ export default function RecipeFormModal({
                               id={sIdx === 0 ? "add-ingredient-btn" : undefined}
                               type="button"
                               onClick={() => handleAddIngredient(section.id)}
-                              className="w-full h-9 rounded-xl border border-dashed border-border hover:border-foreground/30 hover:bg-secondary/50 text-xs font-medium text-muted-foreground hover:text-foreground flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                              className="w-full h-11 [@media(hover:hover)_and_(pointer:fine)]:h-9 rounded-xl border border-dashed border-border hover:border-foreground/30 hover:bg-secondary/50 text-xs font-medium text-muted-foreground hover:text-foreground flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                             >
                               <Plus className="w-3.5 h-3.5" />
                               <span>Add Ingredient</span>
@@ -2271,7 +2740,7 @@ export default function RecipeFormModal({
                     </span>
                   )}
                 </div>
-                <div className="flex items-center gap-3">
+                <div className="flex items-center gap-2">
                   {isMultiStep && (
                     <button
                       type="button"
@@ -2284,7 +2753,7 @@ export default function RecipeFormModal({
                           );
                         }
                       }}
-                      className="text-xs font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                      className="min-h-11 [@media(hover:hover)_and_(pointer:fine)]:min-h-0 px-2 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
                     >
                       {collapsedStepSections.size === instructionSections.length
                         ? "Expand all"
@@ -2295,7 +2764,7 @@ export default function RecipeFormModal({
                     id="add-instruction-section-btn"
                     type="button"
                     onClick={handleAddInstructionSection}
-                    className="text-xs font-medium text-foreground hover:opacity-75 flex items-center gap-1 cursor-pointer"
+                    className="min-h-11 [@media(hover:hover)_and_(pointer:fine)]:min-h-0 [@media(hover:hover)_and_(pointer:fine)]:h-8 px-3 rounded-full border border-border text-xs font-medium text-foreground hover:bg-secondary flex items-center gap-1 cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>Add Section</span>
@@ -2315,7 +2784,7 @@ export default function RecipeFormModal({
                   <button
                     type="button"
                     onClick={handleMirrorSectionsToMethod}
-                    className="font-medium text-foreground hover:underline cursor-pointer shrink-0"
+                    className="min-h-11 [@media(hover:hover)_and_(pointer:fine)]:min-h-0 font-medium text-foreground hover:underline cursor-pointer shrink-0"
                   >
                     Match Ingredient sections
                   </button>
@@ -2326,29 +2795,51 @@ export default function RecipeFormModal({
                 <>
                   <div className="space-y-2.5">
                     {instructionSections[0]?.steps.map((step, index) => (
-                      <div key={index} className="flex gap-2.5 items-start">
-                        <span className="w-7 h-7 mt-1.5 flex items-center justify-center bg-foreground text-background text-xs font-semibold rounded-full shrink-0 tabular-nums">
+                      <div key={step._uid} className="flex gap-2 items-start">
+                        <span className="w-7 h-7 mt-2 flex items-center justify-center bg-foreground text-background text-xs font-semibold rounded-full shrink-0 tabular-nums">
                           {index + 1}
                         </span>
                         <StepTextarea
                           rows={2}
                           aria-label={`Step ${index + 1} instruction`}
                           placeholder={`Step ${index + 1}...`}
-                          value={step}
+                          value={step.text}
                           onChange={(e) =>
                             handleInstructionChange(instructionSections[0].id, index, e.target.value)
                           }
-                          className="flex-1 min-w-0 px-3.5 py-2.5 bg-card text-foreground border border-border rounded-xl text-base sm:text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring resize-none overflow-hidden"
+                          className="flex-1 min-w-0 px-3.5 py-2.5 bg-card text-foreground border border-border rounded-xl text-base [@media(hover:hover)_and_(pointer:fine)]:text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring resize-none overflow-hidden"
                         />
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveInstruction(instructionSections[0].id, index)}
-                          disabled={totalInstructions <= 1}
-                          className="w-9 h-9 mt-1 rounded-full flex items-center justify-center text-muted-foreground hover:text-red-500 hover:bg-secondary disabled:opacity-20 cursor-pointer shrink-0"
-                          aria-label={`Remove step ${index + 1}`}
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        <div className="flex flex-col sm:flex-row items-center gap-0.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleMoveInstruction(instructionSections[0].id, index, -1)}
+                            disabled={index === 0}
+                            className="w-11 h-11 [@media(hover:hover)_and_(pointer:fine)]:w-8 [@media(hover:hover)_and_(pointer:fine)]:h-8 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary disabled:opacity-20 cursor-pointer"
+                            aria-label={`Move step ${index + 1} up`}
+                            title="Move step up"
+                          >
+                            <ArrowUp className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleMoveInstruction(instructionSections[0].id, index, 1)}
+                            disabled={index === instructionSections[0].steps.length - 1}
+                            className="w-11 h-11 [@media(hover:hover)_and_(pointer:fine)]:w-8 [@media(hover:hover)_and_(pointer:fine)]:h-8 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary disabled:opacity-20 cursor-pointer"
+                            aria-label={`Move step ${index + 1} down`}
+                            title="Move step down"
+                          >
+                            <ArrowDown className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveInstruction(instructionSections[0].id, index)}
+                            disabled={totalInstructions <= 1}
+                            className="w-11 h-11 [@media(hover:hover)_and_(pointer:fine)]:w-8 [@media(hover:hover)_and_(pointer:fine)]:h-8 rounded-full flex items-center justify-center text-muted-foreground hover:text-red-500 hover:bg-secondary disabled:opacity-20 cursor-pointer shrink-0"
+                            aria-label={`Remove step ${index + 1}`}
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -2357,7 +2848,7 @@ export default function RecipeFormModal({
                     id="add-instruction-btn"
                     type="button"
                     onClick={() => handleAddInstruction(instructionSections[0].id)}
-                    className="w-full h-10 rounded-xl border border-dashed border-border hover:border-foreground/30 hover:bg-secondary/50 text-xs font-medium text-muted-foreground hover:text-foreground flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    className="w-full h-11 [@media(hover:hover)_and_(pointer:fine)]:h-10 rounded-xl border border-dashed border-border hover:border-foreground/30 hover:bg-secondary/50 text-xs font-medium text-muted-foreground hover:text-foreground flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>Add Step</span>
@@ -2367,19 +2858,19 @@ export default function RecipeFormModal({
                 <div className="space-y-3.5">
                   {instructionSections.map((section, sIdx) => {
                     const isCollapsed = collapsedStepSections.has(section.id);
-                    const hasSteps = section.steps.some((s) => s.trim() !== "");
+                    const hasSteps = section.steps.some((s) => s.text.trim() !== "");
                     return (
                       <section
                         key={section.id}
                         className="rounded-2xl border border-border bg-card/60 overflow-hidden"
                       >
-                        <div className="px-3 sm:px-4 py-2.5 bg-secondary/45 flex items-center gap-2">
+                        <div className="px-3 sm:px-4 py-2 bg-secondary/45 flex items-center gap-1.5">
                           <button
                             type="button"
                             aria-expanded={!isCollapsed}
                             aria-label={`${isCollapsed ? "Expand" : "Collapse"} method part ${sIdx + 1}`}
                             onClick={() => toggleStepSectionCollapsed(section.id)}
-                            className="w-7 h-7 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-background/60 transition-colors cursor-pointer shrink-0"
+                            className="w-11 h-11 [@media(hover:hover)_and_(pointer:fine)]:w-7 [@media(hover:hover)_and_(pointer:fine)]:h-7 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-background/60 transition-colors cursor-pointer shrink-0"
                           >
                             <ChevronDown
                               className={`w-4 h-4 transition-transform duration-200 ${
@@ -2406,7 +2897,7 @@ export default function RecipeFormModal({
                             onChange={(e) =>
                               handleInstructionSectionTitleChange(section.id, e.target.value)
                             }
-                            className="flex-1 min-w-0 h-9 px-2.5 rounded-lg bg-transparent hover:bg-background/50 focus:bg-background font-serif text-lg sm:text-xl font-semibold text-foreground placeholder:text-muted-foreground/65 placeholder:font-sans placeholder:text-sm placeholder:font-normal focus:outline-none focus:ring-2 focus:ring-ring transition-colors"
+                            className="flex-1 min-w-0 h-10 [@media(hover:hover)_and_(pointer:fine)]:h-9 px-2.5 rounded-lg bg-transparent hover:bg-background/50 focus:bg-background font-serif text-lg sm:text-xl font-semibold text-foreground placeholder:text-muted-foreground/65 placeholder:font-sans placeholder:text-sm placeholder:font-normal focus:outline-none focus:ring-2 focus:ring-ring transition-colors"
                           />
                           <span className="text-[11px] font-mono tabular-nums px-2 py-0.5 rounded-full bg-card/80 text-muted-foreground border border-border/70 shrink-0">
                             {section.steps.length}
@@ -2417,7 +2908,7 @@ export default function RecipeFormModal({
                               onClick={() => handleMoveInstructionSection(section.id, -1)}
                               disabled={sIdx === 0}
                               aria-label={`Move method part ${sIdx + 1} up`}
-                              className="w-7 h-7 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-background/60 disabled:opacity-25 cursor-pointer"
+                              className="w-11 h-11 [@media(hover:hover)_and_(pointer:fine)]:w-7 [@media(hover:hover)_and_(pointer:fine)]:h-7 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-background/60 disabled:opacity-25 cursor-pointer"
                             >
                               <ChevronUp className="w-3.5 h-3.5" />
                             </button>
@@ -2426,7 +2917,7 @@ export default function RecipeFormModal({
                               onClick={() => handleMoveInstructionSection(section.id, 1)}
                               disabled={sIdx === instructionSections.length - 1}
                               aria-label={`Move method part ${sIdx + 1} down`}
-                              className="w-7 h-7 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-background/60 disabled:opacity-25 cursor-pointer"
+                              className="w-11 h-11 [@media(hover:hover)_and_(pointer:fine)]:w-7 [@media(hover:hover)_and_(pointer:fine)]:h-7 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-background/60 disabled:opacity-25 cursor-pointer"
                             >
                               <ChevronDown className="w-3.5 h-3.5" />
                             </button>
@@ -2439,7 +2930,7 @@ export default function RecipeFormModal({
                                   : "Remove empty part"
                               }
                               aria-label={`Remove method part ${sIdx + 1}`}
-                              className="w-7 h-7 rounded-full flex items-center justify-center text-muted-foreground hover:text-red-500 hover:bg-background/60 cursor-pointer"
+                              className="w-11 h-11 [@media(hover:hover)_and_(pointer:fine)]:w-7 [@media(hover:hover)_and_(pointer:fine)]:h-7 rounded-full flex items-center justify-center text-muted-foreground hover:text-red-500 hover:bg-background/60 cursor-pointer"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -2454,21 +2945,41 @@ export default function RecipeFormModal({
                               </p>
                             ) : (
                               section.steps.map((step, index) => (
-                                <div key={index} className="flex gap-2.5 items-start">
-                                  <span className="w-7 h-7 mt-1.5 flex items-center justify-center bg-foreground text-background text-xs font-semibold rounded-full shrink-0 tabular-nums">
+                                <div key={step._uid} className="flex gap-2 items-start">
+                                  <span className="w-7 h-7 mt-2 flex items-center justify-center bg-foreground text-background text-xs font-semibold rounded-full shrink-0 tabular-nums">
                                     {index + 1}
                                   </span>
                                   <StepTextarea
                                     rows={2}
                                     aria-label={`${section.title || `Part ${sIdx + 1}`} step ${index + 1} instruction`}
                                     placeholder={`Step ${index + 1}...`}
-                                    value={step}
+                                    value={step.text}
                                     onChange={(e) =>
                                       handleInstructionChange(section.id, index, e.target.value)
                                     }
-                                    className="flex-1 min-w-0 px-3.5 py-2.5 bg-card text-foreground border border-border rounded-xl text-base sm:text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring resize-none overflow-hidden"
+                                    className="flex-1 min-w-0 px-3.5 py-2.5 bg-card text-foreground border border-border rounded-xl text-base [@media(hover:hover)_and_(pointer:fine)]:text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring resize-none overflow-hidden"
                                   />
-                                  <div className="flex flex-col sm:flex-row items-center gap-0.5 mt-1 shrink-0">
+                                  <div className="flex flex-col sm:flex-row items-center gap-0.5 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleMoveInstruction(section.id, index, -1)}
+                                      disabled={index === 0}
+                                      className="w-11 h-11 [@media(hover:hover)_and_(pointer:fine)]:w-8 [@media(hover:hover)_and_(pointer:fine)]:h-8 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary disabled:opacity-20 cursor-pointer"
+                                      aria-label={`Move ${section.title || `Part ${sIdx + 1}`} step ${index + 1} up`}
+                                      title="Move step up"
+                                    >
+                                      <ArrowUp className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleMoveInstruction(section.id, index, 1)}
+                                      disabled={index === section.steps.length - 1}
+                                      className="w-11 h-11 [@media(hover:hover)_and_(pointer:fine)]:w-8 [@media(hover:hover)_and_(pointer:fine)]:h-8 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary disabled:opacity-20 cursor-pointer"
+                                      aria-label={`Move ${section.title || `Part ${sIdx + 1}`} step ${index + 1} down`}
+                                      title="Move step down"
+                                    >
+                                      <ArrowDown className="w-3.5 h-3.5" />
+                                    </button>
                                     <SectionMoveButton
                                       currentSectionId={section.id}
                                       sections={instructionSections}
@@ -2481,7 +2992,7 @@ export default function RecipeFormModal({
                                       type="button"
                                       onClick={() => handleRemoveInstruction(section.id, index)}
                                       disabled={totalInstructions <= 1}
-                                      className="w-8 h-8 rounded-full flex items-center justify-center text-muted-foreground hover:text-red-500 hover:bg-secondary disabled:opacity-20 cursor-pointer shrink-0"
+                                      className="w-11 h-11 [@media(hover:hover)_and_(pointer:fine)]:w-8 [@media(hover:hover)_and_(pointer:fine)]:h-8 rounded-full flex items-center justify-center text-muted-foreground hover:text-red-500 hover:bg-secondary disabled:opacity-20 cursor-pointer shrink-0"
                                       aria-label={`Remove ${section.title || `Part ${sIdx + 1}`} step ${index + 1}`}
                                     >
                                       <Trash2 className="w-3.5 h-3.5" />
@@ -2495,7 +3006,7 @@ export default function RecipeFormModal({
                               id={sIdx === 0 ? "add-instruction-btn" : undefined}
                               type="button"
                               onClick={() => handleAddInstruction(section.id)}
-                              className="w-full h-9 rounded-xl border border-dashed border-border hover:border-foreground/30 hover:bg-secondary/50 text-xs font-medium text-muted-foreground hover:text-foreground flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                              className="w-full h-11 [@media(hover:hover)_and_(pointer:fine)]:h-9 rounded-xl border border-dashed border-border hover:border-foreground/30 hover:bg-secondary/50 text-xs font-medium text-muted-foreground hover:text-foreground flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                             >
                               <Plus className="w-3.5 h-3.5" />
                               <span>Add Step</span>
@@ -2523,14 +3034,16 @@ export default function RecipeFormModal({
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
                 rows={3}
-                className="w-full px-3.5 py-2.5 bg-card text-foreground border border-border rounded-xl text-base sm:text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring resize-y"
+                className="w-full px-3.5 py-2.5 bg-card text-foreground border border-border rounded-xl text-base [@media(hover:hover)_and_(pointer:fine)]:text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring resize-y"
               />
             </div>
 
-            {formError && !editingRecipe && (
+            {/* Always render validation error right above submit bar (and scroll into view) */}
+            {formError && (
               <div
+                ref={formErrorRef}
                 role="alert"
-                className="p-3.5 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 rounded-xl text-red-700 dark:text-red-400 text-xs"
+                className="p-3.5 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 rounded-xl text-red-700 dark:text-red-400 text-xs font-medium"
               >
                 {formError}
               </div>
@@ -2540,7 +3053,7 @@ export default function RecipeFormModal({
             <div className="flex items-center justify-end gap-3 pt-4 border-t border-border">
               {renderActionButtons("submit-form-btn")}
             </div>
-          </motion.form>
+          </m.form>
         )}
       </AnimatePresence>
     </div>

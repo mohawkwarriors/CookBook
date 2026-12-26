@@ -31,6 +31,7 @@ export interface SendWebPushOptions {
   ttlSeconds?: number;
   urgency?: "very-low" | "low" | "normal" | "high";
   topic?: string;
+  timeoutMs?: number;
   fetchImpl?: typeof fetch;
 }
 
@@ -412,18 +413,31 @@ export async function sendWebPushNotification(
   });
   const topic = options.topic ?? (await buildPushTopic(payload.timerId));
 
-  const response = await fetchImpl(subscription.endpoint, {
-    method: "POST",
-    headers: {
-      Authorization: `vapid t=${jwt}, k=${vapidPublicKey.trim()}`,
-      "Content-Encoding": "aes128gcm",
-      "Content-Type": "application/octet-stream",
-      TTL: String(Math.max(0, Math.min(86400, Math.floor(ttlSeconds)))),
-      Urgency: urgency,
-      Topic: topic.slice(0, 32),
-    },
-    body: encryptedBody as BodyInit,
-  });
+  const timeoutMs =
+    typeof options.timeoutMs === "number" && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+      ? options.timeoutMs
+      : 10_000;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  let response: Response;
+  try {
+    response = await fetchImpl(subscription.endpoint, {
+      method: "POST",
+      headers: {
+        Authorization: `vapid t=${jwt}, k=${vapidPublicKey.trim()}`,
+        "Content-Encoding": "aes128gcm",
+        "Content-Type": "application/octet-stream",
+        TTL: String(Math.max(0, Math.min(86400, Math.floor(ttlSeconds)))),
+        Urgency: urgency,
+        Topic: topic.slice(0, 32),
+      },
+      body: encryptedBody as BodyInit,
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
 
   if (response.status >= 200 && response.status < 300) {
     return { ok: true, status: response.status, expired: false };

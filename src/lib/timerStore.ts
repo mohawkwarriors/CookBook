@@ -24,6 +24,8 @@ export interface PersistedStepTimer {
   stepHash: string;
   actionLabel: string;
   durationSeconds: number;
+  /** Original unadjusted step duration used to validate against edited recipe steps */
+  baseDurationSeconds?: number;
   state: "running" | "paused" | "done";
   endTimeMs: number | null;
   remainingSeconds: number;
@@ -34,14 +36,21 @@ export interface PersistedStepTimer {
   allowPush: boolean;
 }
 
+export type StepTimerRecord = PersistedStepTimer;
+
 export interface StartTimerInput {
   recipeKey: string;
   recipeTitle: string;
   recipePath: string;
   stepIdx: number;
+  stepIndex?: number;
   stepNumber: number;
   stepText: string;
   durationSeconds: number;
+  /** Optional custom timerId (e.g. for secondary timers within the same step) */
+  timerId?: string;
+  /** Optional explicit action label override */
+  actionLabel?: string;
   allowPush?: boolean;
   /** Pass an already-initiated permission promise from a synchronous user gesture */
   permissionPromise?: Promise<NotificationPermission>;
@@ -53,9 +62,12 @@ const LATE_CHIME_THRESHOLD_MS = 15_000; // Don't blare if reopening hours after 
 const PUSH_FALLBACK_DELAY_MS = 4_000;
 
 let timersMap: Map<string, PersistedStepTimer> = new Map();
+let activeTimersSnapshot: PersistedStepTimer[] = [];
 let tickTimeoutId: number | null = null;
 let fallbackTimeouts: Map<string, number> = new Map();
 let listeners = new Set<() => void>();
+let timerListeners = new Map<string, Set<() => void>>();
+let activeTimersListeners = new Set<() => void>();
 let runningListeners = new Set<() => void>();
 let initialized = false;
 let lastHasRunning = false;
@@ -85,6 +97,22 @@ function generateRevision(): string {
     return crypto.randomUUID();
   }
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function normalizeTimerRecipePath(rawPath: string | undefined, stepIndex?: number): string {
+  const trimmed = (rawPath || "").trim();
+  if (!trimmed || !trimmed.startsWith("/") || trimmed.startsWith("//") || trimmed === "/cook") {
+    return "/";
+  }
+  if (typeof stepIndex === "number" && Number.isInteger(stepIndex) && stepIndex >= 0) {
+    const [pathname, search = ""] = trimmed.split("?");
+    if (pathname.endsWith("/cook")) {
+      const params = new URLSearchParams(search);
+      params.set("step", String(stepIndex + 1));
+      return `${pathname}?${params.toString()}`;
+    }
+  }
+  return trimmed;
 }
 
 export function computeRemainingSeconds(timer: PersistedStepTimer, nowMs: number = Date.now()): number {
@@ -130,12 +158,15 @@ function loadFromStorage(nowMs: number = Date.now()): Map<string, PersistedStepT
         id: t.id,
         recipeKey: t.recipeKey,
         recipeTitle: typeof t.recipeTitle === "string" ? t.recipeTitle : "Cookbook",
-        recipePath: typeof t.recipePath === "string" ? t.recipePath : "/",
+        recipePath: normalizeTimerRecipePath(typeof t.recipePath === "string" ? t.recipePath : "/"),
         stepIdx: t.stepIdx,
         stepNumber: typeof t.stepNumber === "number" ? t.stepNumber : t.stepIdx + 1,
         stepHash: typeof t.stepHash === "string" ? t.stepHash : "",
         actionLabel: typeof t.actionLabel === "string" ? t.actionLabel : `Step ${t.stepIdx + 1}`,
         durationSeconds: Math.round(t.durationSeconds),
+        ...(typeof t.baseDurationSeconds === "number" && t.baseDurationSeconds > 0
+          ? { baseDurationSeconds: Math.round(t.baseDurationSeconds) }
+          : {}),
         state: t.state,
         endTimeMs: typeof t.endTimeMs === "number" ? t.endTimeMs : null,
         remainingSeconds: typeof t.remainingSeconds === "number" ? Math.max(0, t.remainingSeconds) : 0,
@@ -170,10 +201,43 @@ function saveToStorage(): void {
   }
 }
 
-function notifyListeners(): void {
-  // Replace map reference so useSyncExternalStore consumers always detect changes
+function rebuildActiveTimersSnapshot(): void {
+  const list = Array.from(timersMap.values());
+  list.sort((a, b) => {
+    const rank = (s: PersistedStepTimer["state"]) => (s === "done" ? 0 : s === "running" ? 1 : 2);
+    const diff = rank(a.state) - rank(b.state);
+    if (diff !== 0) return diff;
+    if (a.state === "running" && b.state === "running") {
+      return (a.endTimeMs ?? Infinity) - (b.endTimeMs ?? Infinity);
+    }
+    if (a.state === "done" && b.state === "done") {
+      return (b.completedAtMs ?? 0) - (a.completedAtMs ?? 0);
+    }
+    return a.remainingSeconds - b.remainingSeconds;
+  });
+  activeTimersSnapshot = list;
+}
+
+function notifyListeners(changedIds?: Iterable<string>): void {
+  // Replace map reference so legacy full-store subscribers always detect changes
   timersMap = new Map(timersMap);
+  rebuildActiveTimersSnapshot();
+
   for (const l of listeners) l();
+  for (const l of activeTimersListeners) l();
+
+  if (changedIds) {
+    for (const id of changedIds) {
+      const scoped = timerListeners.get(id);
+      if (scoped) {
+        for (const l of scoped) l();
+      }
+    }
+  } else {
+    for (const scoped of timerListeners.values()) {
+      for (const l of scoped) l();
+    }
+  }
 
   const nowHasRunning = hasRunningTimer();
   if (nowHasRunning !== lastHasRunning) {
@@ -267,7 +331,8 @@ function handleTimerCompletion(timer: PersistedStepTimer, nowMs: number): void {
 }
 
 export function syncTimersNow(nowMs: number = Date.now(), emitAlways = false): void {
-  let changed = false;
+  const changedIds: string[] = [];
+  let stateChangedForStorage = false;
   const completedNow: PersistedStepTimer[] = [];
 
   for (const [id, timer] of timersMap.entries()) {
@@ -282,10 +347,13 @@ export function syncTimersNow(nowMs: number = Date.now(), emitAlways = false): v
         };
         timersMap.set(id, doneTimer);
         completedNow.push(doneTimer);
-        changed = true;
+        changedIds.push(id);
+        stateChangedForStorage = true;
       } else if (remaining !== timer.remainingSeconds) {
+        // Update in-memory countdown only — endTimeMs is already persisted in localStorage,
+        // avoiding synchronous JSON.stringify + localStorage.setItem disk I/O every second.
         timersMap.set(id, { ...timer, remainingSeconds: remaining });
-        changed = true;
+        changedIds.push(id);
       }
     } else if (
       timer.state === "done" &&
@@ -293,13 +361,17 @@ export function syncTimersNow(nowMs: number = Date.now(), emitAlways = false): v
       nowMs - timer.completedAtMs > DONE_RETENTION_MS
     ) {
       timersMap.delete(id);
-      changed = true;
+      changedIds.push(id);
+      stateChangedForStorage = true;
     }
   }
 
-  if (changed) {
+  if (stateChangedForStorage) {
     saveToStorage();
-    notifyListeners();
+  }
+
+  if (changedIds.length > 0) {
+    notifyListeners(changedIds);
   } else if (emitAlways) {
     notifyListeners();
   }
@@ -322,13 +394,45 @@ function handleStorageEvent(e: StorageEvent): void {
   syncTimersNow(Date.now());
 }
 
+function schedulePushWithRaceGuard(
+  id: string,
+  revision: string,
+  meta: {
+    id: string;
+    recipeTitle: string;
+    recipePath: string;
+    stepNumber: number;
+    actionLabel: string;
+    durationSeconds: number;
+    endTimeMs: number;
+    revision: string;
+    allowPush: boolean;
+  }
+): void {
+  void scheduleServerTimerPush(meta).then((scheduled) => {
+    const after = timersMap.get(id);
+    if (scheduled) {
+      if (after && after.revision === revision && after.state === "running") {
+        if (!after.pushScheduled) {
+          timersMap.set(id, { ...after, pushScheduled: true });
+          saveToStorage();
+        }
+      } else {
+        // Timer was paused, reset, adjusted, or completed while the push schedule
+        // request was still in flight — cancel the server alarm immediately so no ghost push fires.
+        void cancelServerTimerPush(id, revision);
+      }
+    }
+  });
+}
+
 function rescheduleActivePushesAfterSubChange(): void {
   const nowMs = Date.now();
   for (const timer of timersMap.values()) {
     if (timer.state !== "running" || timer.endTimeMs === null || !timer.allowPush) continue;
     if (timer.endTimeMs <= nowMs) continue;
     const rev = timer.revision;
-    void scheduleServerTimerPush({
+    schedulePushWithRaceGuard(timer.id, rev, {
       id: timer.id,
       recipeTitle: timer.recipeTitle,
       recipePath: timer.recipePath,
@@ -338,12 +442,6 @@ function rescheduleActivePushesAfterSubChange(): void {
       endTimeMs: timer.endTimeMs,
       revision: rev,
       allowPush: true,
-    }).then((ok) => {
-      const current = timersMap.get(timer.id);
-      if (current && current.revision === rev && current.pushScheduled !== ok) {
-        timersMap.set(timer.id, { ...current, pushScheduled: ok });
-        saveToStorage();
-      }
     });
   }
 }
@@ -352,6 +450,7 @@ export function ensureTimerStoreInitialized(): void {
   if (initialized || typeof window === "undefined") return;
   initialized = true;
   timersMap = loadFromStorage(Date.now());
+  rebuildActiveTimersSnapshot();
   lastHasRunning = hasRunningTimer();
 
   document.addEventListener("visibilitychange", handleVisibilityOrWake);
@@ -377,6 +476,46 @@ export function subscribeTimerStore(listener: () => void): () => void {
   return () => {
     listeners.delete(listener);
   };
+}
+
+/**
+ * Subscribe to updates for a single timer ID so 1-second ticks only re-render
+ * the component displaying that timer instead of every mounted step.
+ */
+export function subscribeTimer(timerId: string, listener: () => void): () => void {
+  ensureTimerStoreInitialized();
+  let set = timerListeners.get(timerId);
+  if (!set) {
+    set = new Set();
+    timerListeners.set(timerId, set);
+  }
+  set.add(listener);
+  return () => {
+    const existing = timerListeners.get(timerId);
+    if (!existing) return;
+    existing.delete(listener);
+    if (existing.size === 0) {
+      timerListeners.delete(timerId);
+    }
+  };
+}
+
+export function getTimerSnapshot(timerId: string): StepTimerRecord | undefined {
+  ensureTimerStoreInitialized();
+  return timersMap.get(timerId);
+}
+
+export function subscribeActiveTimers(listener: () => void): () => void {
+  ensureTimerStoreInitialized();
+  activeTimersListeners.add(listener);
+  return () => {
+    activeTimersListeners.delete(listener);
+  };
+}
+
+export function getActiveTimersSnapshot(): StepTimerRecord[] {
+  ensureTimerStoreInitialized();
+  return activeTimersSnapshot;
 }
 
 export function subscribeRunningState(listener: () => void): () => void {
@@ -419,8 +558,9 @@ export function getValidatedTimer(
   if (!stored) return null;
 
   const expectedHash = hashStepText(stepText);
+  const baseDur = stored.baseDurationSeconds ?? stored.durationSeconds;
   if (
-    stored.durationSeconds !== initialTime ||
+    baseDur !== initialTime ||
     (stored.stepHash && stored.stepHash !== expectedHash)
   ) {
     return null;
@@ -436,36 +576,44 @@ export function startTimer(input: StartTimerInput): PersistedStepTimer {
   const permPromise = input.permissionPromise ?? requestNotificationPermissionFromGesture();
 
   const nowMs = Date.now();
-  const id = buildTimerId(input.recipeKey, input.stepIdx);
+  const id = input.timerId || buildTimerId(input.recipeKey, input.stepIdx);
   const stepHash = hashStepText(input.stepText);
   const existing = timersMap.get(id);
 
   clearFallbackTimeout(id);
 
-  // Resume if paused and matching step fingerprint/duration
+  // Resume if paused and matching step fingerprint/base duration
+  const existingBaseDuration = existing ? existing.baseDurationSeconds ?? existing.durationSeconds : 0;
   const canResume =
     existing &&
     existing.state === "paused" &&
-    existing.durationSeconds === input.durationSeconds &&
+    existingBaseDuration === input.durationSeconds &&
     existing.stepHash === stepHash &&
     existing.remainingSeconds > 0;
 
   const remainingSeconds = canResume ? existing.remainingSeconds : input.durationSeconds;
+  const durationSeconds = canResume
+    ? Math.max(existing.durationSeconds, remainingSeconds)
+    : input.durationSeconds;
   const endTimeMs = nowMs + remainingSeconds * 1000;
   const revision = generateRevision();
-  const actionLabel = extractTimerActionLabel(input.stepText, input.stepNumber);
+  const actionLabel =
+    input.actionLabel?.trim() || extractTimerActionLabel(input.stepText, input.stepNumber);
   const allowPush = input.allowPush !== false;
+  const resolvedStepIndex = input.stepIndex ?? input.stepIdx;
+  const recipePath = normalizeTimerRecipePath(input.recipePath, resolvedStepIndex);
 
   const nextTimer: PersistedStepTimer = {
     id,
     recipeKey: input.recipeKey,
     recipeTitle: input.recipeTitle,
-    recipePath: input.recipePath || "/",
+    recipePath,
     stepIdx: input.stepIdx,
     stepNumber: input.stepNumber,
     stepHash,
     actionLabel,
-    durationSeconds: input.durationSeconds,
+    durationSeconds,
+    baseDurationSeconds: input.durationSeconds,
     state: "running",
     endTimeMs,
     remainingSeconds,
@@ -478,7 +626,7 @@ export function startTimer(input: StartTimerInput): PersistedStepTimer {
 
   timersMap.set(id, nextTimer);
   saveToStorage();
-  notifyListeners();
+  notifyListeners([id]);
   scheduleNextTick(nowMs);
 
   void permPromise.then(async (permission) => {
@@ -501,16 +649,149 @@ export function startTimer(input: StartTimerInput): PersistedStepTimer {
     void showRunningTimerNotification(meta);
 
     if (allowPush) {
-      const scheduled = await scheduleServerTimerPush(meta);
-      const after = timersMap.get(id);
-      if (scheduled && after && after.revision === revision && after.state === "running") {
-        timersMap.set(id, { ...after, pushScheduled: true });
-        saveToStorage();
-      }
+      schedulePushWithRaceGuard(id, revision, meta);
     }
   });
 
   return nextTimer;
+}
+
+/**
+ * Adds or subtracts seconds on a running, paused, or completed timer (e.g. +1m / +5m).
+ * Extending a completed timer restarts it cleanly in "running" state.
+ */
+export function adjustTimer(timerId: string, deltaSeconds: number): void {
+  ensureTimerStoreInitialized();
+  if (!Number.isFinite(deltaSeconds) || deltaSeconds === 0) return;
+
+  const existing = timersMap.get(timerId);
+  if (!existing) return;
+
+  const nowMs = Date.now();
+  const delta = Math.round(deltaSeconds);
+  clearFallbackTimeout(timerId);
+
+  if (existing.state === "running") {
+    const currentRemaining = computeRemainingSeconds(existing, nowMs);
+    const nextRemaining = currentRemaining + delta;
+    const prevRevision = existing.revision;
+    const wasPushScheduled = existing.pushScheduled;
+
+    if (nextRemaining <= 0) {
+      const doneTimer: PersistedStepTimer = {
+        ...existing,
+        state: "done",
+        endTimeMs: nowMs,
+        remainingSeconds: 0,
+        completedAtMs: nowMs,
+        revision: generateRevision(),
+        pushScheduled: false,
+      };
+      timersMap.set(timerId, doneTimer);
+      saveToStorage();
+      notifyListeners([timerId]);
+      scheduleNextTick(nowMs);
+      if (wasPushScheduled) {
+        void cancelServerTimerPush(timerId, prevRevision);
+      }
+      handleTimerCompletion(doneTimer, nowMs);
+      return;
+    }
+
+    const nextEndTimeMs = nowMs + nextRemaining * 1000;
+    const nextRevision = generateRevision();
+    const updated: PersistedStepTimer = {
+      ...existing,
+      durationSeconds: Math.max(existing.durationSeconds, nextRemaining),
+      baseDurationSeconds: existing.baseDurationSeconds ?? existing.durationSeconds,
+      endTimeMs: nextEndTimeMs,
+      remainingSeconds: nextRemaining,
+      revision: nextRevision,
+      pushScheduled: false,
+      pushDelivered: false,
+    };
+    timersMap.set(timerId, updated);
+    saveToStorage();
+    notifyListeners([timerId]);
+    scheduleNextTick(nowMs);
+
+    if (wasPushScheduled) {
+      void cancelServerTimerPush(timerId, prevRevision);
+    }
+
+    const meta = {
+      id: updated.id,
+      recipeTitle: updated.recipeTitle,
+      recipePath: updated.recipePath,
+      stepNumber: updated.stepNumber,
+      actionLabel: updated.actionLabel,
+      durationSeconds: updated.durationSeconds,
+      endTimeMs: nextEndTimeMs,
+      revision: nextRevision,
+      allowPush: updated.allowPush,
+    };
+    void showRunningTimerNotification(meta);
+    if (updated.allowPush) {
+      schedulePushWithRaceGuard(timerId, nextRevision, meta);
+    }
+    return;
+  }
+
+  if (existing.state === "paused") {
+    const nextRemaining = Math.max(1, existing.remainingSeconds + delta);
+    const updated: PersistedStepTimer = {
+      ...existing,
+      durationSeconds: Math.max(existing.durationSeconds, nextRemaining),
+      baseDurationSeconds: existing.baseDurationSeconds ?? existing.durationSeconds,
+      remainingSeconds: nextRemaining,
+      revision: generateRevision(),
+      pushScheduled: false,
+      pushDelivered: false,
+    };
+    timersMap.set(timerId, updated);
+    saveToStorage();
+    notifyListeners([timerId]);
+    return;
+  }
+
+  // state === "done": only positive adjustments restart the timer for extra time
+  if (existing.state === "done" && delta > 0) {
+    primeTimerChime();
+    const nextEndTimeMs = nowMs + delta * 1000;
+    const nextRevision = generateRevision();
+    const updated: PersistedStepTimer = {
+      ...existing,
+      durationSeconds: Math.max(existing.durationSeconds, delta),
+      baseDurationSeconds: existing.baseDurationSeconds ?? existing.durationSeconds,
+      state: "running",
+      endTimeMs: nextEndTimeMs,
+      remainingSeconds: delta,
+      completedAtMs: null,
+      revision: nextRevision,
+      pushScheduled: false,
+      pushDelivered: false,
+    };
+    timersMap.set(timerId, updated);
+    saveToStorage();
+    notifyListeners([timerId]);
+    scheduleNextTick(nowMs);
+
+    const meta = {
+      id: updated.id,
+      recipeTitle: updated.recipeTitle,
+      recipePath: updated.recipePath,
+      stepNumber: updated.stepNumber,
+      actionLabel: updated.actionLabel,
+      durationSeconds: updated.durationSeconds,
+      endTimeMs: nextEndTimeMs,
+      revision: nextRevision,
+      allowPush: updated.allowPush,
+    };
+    void showRunningTimerNotification(meta);
+    if (updated.allowPush) {
+      schedulePushWithRaceGuard(timerId, nextRevision, meta);
+    }
+  }
 }
 
 export function pauseTimer(id: string): void {
@@ -520,6 +801,13 @@ export function pauseTimer(id: string): void {
 
   clearFallbackTimeout(id);
   const nowMs = Date.now();
+
+  // If the timer already elapsed before the next tick ran, finish cleanly instead of reviving to 1s.
+  if (existing.endTimeMs !== null && nowMs >= existing.endTimeMs) {
+    syncTimersNow(nowMs);
+    return;
+  }
+
   const remainingSeconds = Math.max(1, computeRemainingSeconds(existing, nowMs));
   const revision = generateRevision();
   const prevRevision = existing.revision;
@@ -535,7 +823,7 @@ export function pauseTimer(id: string): void {
   });
 
   saveToStorage();
-  notifyListeners();
+  notifyListeners([id]);
   scheduleNextTick(nowMs);
 
   void dismissTimerNotifications(id);
@@ -554,7 +842,7 @@ export function resetTimer(id: string): void {
     const wasPushScheduled = existing.pushScheduled;
     timersMap.delete(id);
     saveToStorage();
-    notifyListeners();
+    notifyListeners([id]);
     scheduleNextTick(Date.now());
 
     void dismissTimerNotifications(id);
@@ -583,6 +871,7 @@ export function __resetTimerStoreForTests(): void {
     clearFallbackTimeout(id);
   }
   timersMap = new Map();
+  activeTimersSnapshot = [];
   lastHasRunning = false;
   saveToStorage();
   notifyListeners();

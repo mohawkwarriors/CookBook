@@ -1,19 +1,193 @@
 import React, { useState, useMemo, useEffect, useRef } from "react";
-import { motion, AnimatePresence } from "motion/react";
+import { m, AnimatePresence } from "motion/react";
 import {
   ChevronLeft,
   ChevronRight,
   Plus,
+  Minus,
   X,
   ShoppingBag,
   Check,
   Search,
+  Copy,
 } from "lucide-react";
-import { MealPlanEntry, Recipe } from "../types";
+import { MealPlanEntry, MeasurementSystem, Recipe } from "../types";
 import RecipeIcon from "./RecipeIcon";
+import UnitSystemToggle from "./UnitSystemToggle";
 import { useBodyScrollLock } from "../hooks/useBodyScrollLock";
 import { useDialogFocusTrap } from "../hooks/useDialogFocusTrap";
 import { formatLocalDateKey } from "../lib/dateKeys";
+import { getCleanIngredientDisplayName } from "../lib/ingredientMeasurements";
+
+function parseDateKeyLocal(dateStr: string): Date | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr.trim());
+  if (!m) return null;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+// Module-level Intl.DateTimeFormat singletons (avoid per-render instantiation)
+const SHORT_MONTH_DAY_FMT = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
+const SHORT_MONTH_DAY_YEAR_FMT = new Intl.DateTimeFormat("en-US", {
+  month: "short",
+  day: "numeric",
+  year: "numeric",
+});
+const WEEKDAY_SHORT_FMT = new Intl.DateTimeFormat("en-US", { weekday: "short" });
+const WEEKDAY_NARROW_FMT = new Intl.DateTimeFormat("en-US", { weekday: "narrow" });
+const FULL_DAY_FMT = new Intl.DateTimeFormat("en-US", {
+  weekday: "long",
+  month: "short",
+  day: "numeric",
+});
+
+const MEAL_TYPES = ["Breakfast", "Lunch", "Dinner", "Snack"] as const;
+const MEAL_TYPE_ORDER: Record<string, number> = {
+  Breakfast: 0,
+  Lunch: 1,
+  Dinner: 2,
+  Snack: 3,
+};
+
+const UNIT_SINGULAR_MAP: Record<string, string> = {
+  cups: "cup",
+  cup: "cup",
+  c: "cup",
+  tbsps: "tbsp",
+  tbsp: "tbsp",
+  tablespoons: "tbsp",
+  tablespoon: "tbsp",
+  tsps: "tsp",
+  tsp: "tsp",
+  teaspoons: "tsp",
+  teaspoon: "tsp",
+  lbs: "lb",
+  lb: "lb",
+  pounds: "lb",
+  pound: "lb",
+  ozs: "oz",
+  oz: "oz",
+  ounces: "oz",
+  ounce: "oz",
+  grams: "g",
+  gram: "g",
+  g: "g",
+  kilograms: "kg",
+  kilogram: "kg",
+  kg: "kg",
+  milliliters: "ml",
+  milliliter: "ml",
+  ml: "ml",
+  liters: "l",
+  liter: "l",
+  l: "l",
+  cloves: "clove",
+  clove: "clove",
+  cans: "can",
+  can: "can",
+  slices: "slice",
+  slice: "slice",
+  sprigs: "sprig",
+  sprig: "sprig",
+  bunches: "bunch",
+  bunch: "bunch",
+  packets: "packet",
+  packet: "packet",
+  sticks: "stick",
+  stick: "stick",
+  pinches: "pinch",
+  pinch: "pinch",
+  leaves: "leaf",
+  leaf: "leaf",
+  pieces: "piece",
+  piece: "piece",
+  stalks: "stalk",
+  stalk: "stalk",
+  heads: "head",
+  head: "head",
+  fillets: "fillet",
+  fillet: "fillet",
+};
+
+const PLURAL_UNIT_DISPLAY: Record<string, string> = {
+  cup: "cups",
+  lb: "lbs",
+  clove: "cloves",
+  can: "cans",
+  slice: "slices",
+  sprig: "sprigs",
+  bunch: "bunches",
+  packet: "packets",
+  stick: "sticks",
+  pinch: "pinches",
+  leaf: "leaves",
+  piece: "pieces",
+  stalk: "stalks",
+  head: "heads",
+  fillet: "fillets",
+};
+
+function normalizeGroceryUnit(rawUnit: string): string {
+  const cleaned = rawUnit.trim().toLowerCase().replace(/\.$/, "");
+  if (!cleaned) return "";
+  return UNIT_SINGULAR_MAP[cleaned] ?? cleaned;
+}
+
+function formatGroceryUnit(normalizedUnit: string, amount: number): string {
+  if (!normalizedUnit) return "";
+  if (amount > 1.001 && PLURAL_UNIT_DISPLAY[normalizedUnit]) {
+    return PLURAL_UNIT_DISPLAY[normalizedUnit];
+  }
+  return normalizedUnit;
+}
+
+function formatGroceryName(rawName: string): string {
+  // Strip trailing component group tag e.g. "Olive Oil (Soup)" -> "Olive Oil"
+  const stripped = rawName.replace(/\s*\([^)]{1,32}\)\s*$/, "").trim() || rawName.trim();
+  // Preserve acronyms (BBQ, EVOO) while ensuring all-lowercase names start cleanly capitalized
+  if (stripped === stripped.toLowerCase() && stripped.length > 0) {
+    return stripped.charAt(0).toUpperCase() + stripped.slice(1);
+  }
+  return stripped;
+}
+
+function isIngredientHeaderRow(name: string, amount: number, unit: string): boolean {
+  const trimmed = name.trim();
+  if (!trimmed) return true;
+  if (amount === 0 && !unit.trim() && (trimmed.endsWith(":") || /^for the\s+/i.test(trimmed))) {
+    return true;
+  }
+  return false;
+}
+
+function loadCheckedGroceries(weekKey: string): Set<string> {
+  try {
+    const raw = localStorage.getItem(`cookbook_groceries_checked_${weekKey}`);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return new Set(parsed.filter((k): k is string => typeof k === "string"));
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return new Set();
+}
+
+function saveCheckedGroceries(weekKey: string, checked: Set<string>) {
+  try {
+    if (checked.size === 0) {
+      localStorage.removeItem(`cookbook_groceries_checked_${weekKey}`);
+    } else {
+      localStorage.setItem(
+        `cookbook_groceries_checked_${weekKey}`,
+        JSON.stringify(Array.from(checked))
+      );
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 function MealThumb({ recipe, className }: { recipe: Recipe; className: string }) {
   const [failed, setFailed] = useState(false);
@@ -27,6 +201,8 @@ function MealThumb({ recipe, className }: { recipe: Recipe; className: string })
           src={recipe.imageUrl}
           alt=""
           referrerPolicy="no-referrer"
+          loading="lazy"
+          decoding="async"
           onError={() => setFailed(true)}
           className="w-full h-full object-cover"
         />
@@ -45,8 +221,6 @@ interface MealPlannerProps {
   onAddMeal?: (entry: Omit<MealPlanEntry, "id">) => Promise<void>;
 }
 
-const MEAL_TYPES = ["Breakfast", "Lunch", "Dinner", "Snack"] as const;
-
 export default function MealPlanner({
   mealPlan,
   recipes,
@@ -54,17 +228,22 @@ export default function MealPlanner({
   onViewRecipe,
   onAddMeal,
 }: MealPlannerProps) {
-  const [currentDate, setCurrentDate] = useState<Date>(new Date());
-  const [selectedMobileDay, setSelectedMobileDay] = useState<string>(() =>
-    formatLocalDateKey(new Date())
-  );
+  const [currentDate, setCurrentDate] = useState<Date>(() => new Date());
+  const todayKey = useMemo(() => formatLocalDateKey(new Date()), []);
+  const [selectedMobileDay, setSelectedMobileDay] = useState<string>(() => todayKey);
   const [showGroceryDrawer, setShowGroceryDrawer] = useState(false);
-  const [checkedGroceries, setCheckedGroceries] = useState<Set<string>>(new Set());
+  const [groceryUnitSystem, setGroceryUnitSystem] = useState<MeasurementSystem>("volume");
+  const [copiedList, setCopiedList] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Quick-add modal state
   const [addingForDate, setAddingForDate] = useState<string | null>(null);
   const [addingMealType, setAddingMealType] = useState<(typeof MEAL_TYPES)[number]>("Dinner");
+  const [addingServings, setAddingServings] = useState<number | null>(null);
   const [pickerQuery, setPickerQuery] = useState("");
+  const [plannerError, setPlannerError] = useState<string | null>(null);
+  const [quickAddError, setQuickAddError] = useState<string | null>(null);
+  const [isAddingRecipeId, setIsAddingRecipeId] = useState<string | null>(null);
 
   const quickAddRef = useRef<HTMLDivElement>(null);
   const groceryDrawerRef = useRef<HTMLDivElement>(null);
@@ -73,12 +252,27 @@ export default function MealPlanner({
   useDialogFocusTrap(Boolean(addingForDate), quickAddRef);
   useDialogFocusTrap(showGroceryDrawer, groceryDrawerRef);
 
+  const closeQuickAdd = () => {
+    setAddingForDate(null);
+    setPickerQuery("");
+    setAddingServings(null);
+    setQuickAddError(null);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
   useEffect(() => {
     if (!addingForDate && !showGroceryDrawer) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
-        if (addingForDate) setAddingForDate(null);
+        if (addingForDate) closeQuickAdd();
         else if (showGroceryDrawer) setShowGroceryDrawer(false);
       }
     };
@@ -86,9 +280,9 @@ export default function MealPlanner({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [addingForDate, showGroceryDrawer]);
 
-  const getWeekDays = (baseDate: Date) => {
-    const sunday = new Date(baseDate);
-    sunday.setDate(baseDate.getDate() - baseDate.getDay());
+  const weekDays = useMemo(() => {
+    const sunday = new Date(currentDate);
+    sunday.setDate(currentDate.getDate() - currentDate.getDay());
     const days: Date[] = [];
     for (let i = 0; i < 7; i++) {
       const d = new Date(sunday);
@@ -96,16 +290,54 @@ export default function MealPlanner({
       days.push(d);
     }
     return days;
+  }, [currentDate]);
+
+  const weekKey = useMemo(() => formatLocalDateKey(weekDays[0]), [weekDays]);
+  const [checkedGroceries, setCheckedGroceries] = useState<Set<string>>(() =>
+    loadCheckedGroceries(weekKey)
+  );
+
+  // Sync checked grocery items when navigating between weeks
+  useEffect(() => {
+    setCheckedGroceries(loadCheckedGroceries(weekKey));
+  }, [weekKey]);
+
+  const updateCheckedGroceries = (updater: (prev: Set<string>) => Set<string>) => {
+    setCheckedGroceries((prev) => {
+      const next = updater(prev);
+      saveCheckedGroceries(weekKey, next);
+      return next;
+    });
   };
 
-  const weekDays = getWeekDays(currentDate);
-
-  const formatDateKey = (date: Date) => formatLocalDateKey(date);
-
   const weekDateSet = useMemo(
-    () => new Set(weekDays.map((d) => formatDateKey(d))),
-    [currentDate]
+    () => new Set(weekDays.map((d) => formatLocalDateKey(d))),
+    [weekDays]
   );
+
+  const recipeMap = useMemo(() => {
+    const m = new Map<string, Recipe>();
+    recipes.forEach((r) => {
+      if (r.id) m.set(r.id, r);
+    });
+    return m;
+  }, [recipes]);
+
+  // Group & sort mealPlan entries once by date (Breakfast -> Lunch -> Dinner -> Snack)
+  const entriesByDate = useMemo(() => {
+    const map = new Map<string, MealPlanEntry[]>();
+    for (const entry of mealPlan) {
+      const list = map.get(entry.date);
+      if (list) list.push(entry);
+      else map.set(entry.date, [entry]);
+    }
+    map.forEach((list) => {
+      list.sort(
+        (a, b) => (MEAL_TYPE_ORDER[a.mealType] ?? 99) - (MEAL_TYPE_ORDER[b.mealType] ?? 99)
+      );
+    });
+    return map;
+  }, [mealPlan]);
 
   // Auto-generate consolidated grocery list from current week's meal plan
   const weeklyGroceries = useMemo(() => {
@@ -113,22 +345,51 @@ export default function MealPlanner({
     const map = new Map<string, { name: string; unit: string; amount: number; count: number }>();
 
     for (const entry of weekEntries) {
-      const recipe = recipes.find((r) => r.id === entry.recipeId);
+      const recipe = recipeMap.get(entry.recipeId);
       if (!recipe || !Array.isArray(recipe.ingredients)) continue;
       const ratio = (entry.servings || recipe.servings || 1) / (recipe.servings || 1);
       for (const ing of recipe.ingredients) {
-        if (!ing || typeof ing.name !== "string" || !ing.name.trim()) continue;
-        const unitStr = typeof ing.unit === "string" ? ing.unit.trim() : "";
-        const key = `${ing.name.trim().toLowerCase()}__${unitStr.toLowerCase()}`;
+        if (!ing || typeof ing.name !== "string") continue;
+        const rawAmt = Number.isFinite(ing.amount) ? ing.amount : 0;
+        const rawUnit = typeof ing.unit === "string" ? ing.unit.trim() : "";
+        if (isIngredientHeaderRow(ing.name, rawAmt, rawUnit)) continue;
+
+        const cleanName = formatGroceryName(getCleanIngredientDisplayName(ing));
+        if (!cleanName) continue;
+
+        let chosenAmount = rawAmt;
+        let chosenUnit = rawUnit;
+        if (
+          groceryUnitSystem === "grams" &&
+          typeof ing.gramAmount === "number" &&
+          Number.isFinite(ing.gramAmount) &&
+          ing.gramAmount > 0
+        ) {
+          chosenAmount = ing.gramAmount;
+          chosenUnit = "g";
+        } else if (
+          groceryUnitSystem === "volume" &&
+          typeof ing.volumeAmount === "number" &&
+          Number.isFinite(ing.volumeAmount) &&
+          ing.volumeAmount > 0 &&
+          typeof ing.volumeUnit === "string" &&
+          ing.volumeUnit.trim()
+        ) {
+          chosenAmount = ing.volumeAmount;
+          chosenUnit = ing.volumeUnit.trim();
+        }
+
+        const normUnit = normalizeGroceryUnit(chosenUnit);
+        const key = `${cleanName.toLowerCase()}__${normUnit}`;
+        const scaledAmt = chosenAmount * ratio;
         const existing = map.get(key);
-        const scaledAmt = (Number.isFinite(ing.amount) ? ing.amount : 0) * ratio;
         if (existing) {
           existing.amount += scaledAmt;
           existing.count += 1;
         } else {
           map.set(key, {
-            name: ing.name.trim(),
-            unit: unitStr,
+            name: cleanName,
+            unit: normUnit,
             amount: scaledAmt,
             count: 1,
           });
@@ -139,47 +400,32 @@ export default function MealPlanner({
     return Array.from(map.entries())
       .map(([key, val]) => ({ key, ...val }))
       .sort((a, b) => a.name.localeCompare(b.name));
-  }, [mealPlan, recipes, weekDateSet]);
-
-  const recipeMap = useMemo(() => {
-    const m = new Map<string, Recipe>();
-    recipes.forEach((r) => {
-      if (r.id) m.set(r.id, r);
-    });
-    return m;
-  }, [recipes]);
-
-  const getEntriesForDate = (dateStr: string) =>
-    mealPlan.filter((entry) => entry.date === dateStr);
-
-  const isToday = (date: Date) => {
-    const today = new Date();
-    return (
-      date.getDate() === today.getDate() &&
-      date.getMonth() === today.getMonth() &&
-      date.getFullYear() === today.getFullYear()
-    );
-  };
+  }, [mealPlan, recipeMap, weekDateSet, groceryUnitSystem]);
 
   const shiftWeek = (deltaDays: number) => {
     const next = new Date(currentDate);
     next.setDate(next.getDate() + deltaDays);
     setCurrentDate(next);
-    setSelectedMobileDay(formatDateKey(next));
+    setSelectedMobileDay(formatLocalDateKey(next));
   };
 
-  const weekRangeLabel = `${weekDays[0].toLocaleDateString("en-US", {
-    month: "short",
-    day: "numeric",
-  })} – ${weekDays[6].toLocaleDateString("en-US", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  })}`;
+  const weekRangeLabel = useMemo(
+    () =>
+      `${SHORT_MONTH_DAY_FMT.format(weekDays[0])} – ${SHORT_MONTH_DAY_YEAR_FMT.format(
+        weekDays[6]
+      )}`,
+    [weekDays]
+  );
+
+  const addingForDateLabel = useMemo(() => {
+    if (!addingForDate) return "";
+    const parsed = parseDateKeyLocal(addingForDate);
+    return parsed ? FULL_DAY_FMT.format(parsed) : addingForDate;
+  }, [addingForDate]);
 
   const pickerRecipes = useMemo(() => {
     const q = pickerQuery.trim().toLowerCase();
-    if (!q) return recipes.slice(0, 20);
+    if (!q) return recipes;
     return recipes.filter(
       (r) =>
         r.title.toLowerCase().includes(q) ||
@@ -189,19 +435,82 @@ export default function MealPlanner({
 
   const handleQuickAddRecipe = async (recipe: Recipe) => {
     if (!onAddMeal || !addingForDate || !recipe.id) return;
-    await onAddMeal({
-      date: addingForDate,
-      mealType: addingMealType,
-      recipeId: recipe.id,
-      recipeTitle: recipe.title,
-      servings: recipe.servings || 4,
-    });
-    setAddingForDate(null);
-    setPickerQuery("");
+    setIsAddingRecipeId(recipe.id);
+    setQuickAddError(null);
+    try {
+      await onAddMeal({
+        date: addingForDate,
+        mealType: addingMealType,
+        recipeId: recipe.id,
+        recipeTitle: recipe.title,
+        servings: addingServings ?? (recipe.servings || 4),
+      });
+      closeQuickAdd();
+    } catch (err: any) {
+      setQuickAddError(err?.message || "Could not add meal. Please try again.");
+    } finally {
+      setIsAddingRecipeId(null);
+    }
+  };
+
+  const handleSafeRemoveMeal = async (id: string) => {
+    setPlannerError(null);
+    try {
+      await onRemoveMeal(id);
+    } catch (err: any) {
+      setPlannerError(err?.message || "Could not remove meal. Please try again.");
+    }
+  };
+
+  const handleCopyGroceryList = async () => {
+    const remaining = weeklyGroceries.filter((item) => !checkedGroceries.has(item.key));
+    const listToCopy = remaining.length > 0 ? remaining : weeklyGroceries;
+    if (listToCopy.length === 0) return;
+
+    const lines = [
+      `Grocery List (${weekRangeLabel})`,
+      ...listToCopy.map((item) => {
+        const amtText =
+          item.amount > 0
+            ? `${parseFloat(item.amount.toFixed(2))} ${formatGroceryUnit(item.unit, item.amount)}`.trim()
+            : item.unit;
+        return amtText ? `- ${item.name} — ${amtText}` : `- ${item.name}`;
+      }),
+    ];
+    const text = lines.join("\n");
+
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedList(true);
+      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => {
+        setCopiedList(false);
+        copyTimerRef.current = null;
+      }, 2000);
+    } catch {
+      window.prompt("Copy grocery list:", text);
+    }
   };
 
   return (
     <div className="space-y-6">
+      {plannerError && (
+        <div
+          role="alert"
+          className="p-3 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 text-xs text-red-700 dark:text-red-400 flex items-center justify-between gap-2"
+        >
+          <span>{plannerError}</span>
+          <button
+            type="button"
+            onClick={() => setPlannerError(null)}
+            className="w-8 h-8 rounded-full flex items-center justify-center hover:bg-red-100 dark:hover:bg-red-900/40 cursor-pointer shrink-0"
+            aria-label="Dismiss error"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Cook Well Planner Control Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
@@ -209,7 +518,7 @@ export default function MealPlanner({
             <button
               type="button"
               onClick={() => shiftWeek(-7)}
-              className="w-8 h-8 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer"
+              className="w-11 h-11 [@media(hover:hover)_and_(pointer:fine)]:w-8 [@media(hover:hover)_and_(pointer:fine)]:h-8 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer"
               aria-label="Previous week"
             >
               <ChevronLeft className="w-4 h-4" />
@@ -219,16 +528,16 @@ export default function MealPlanner({
               onClick={() => {
                 const now = new Date();
                 setCurrentDate(now);
-                setSelectedMobileDay(formatDateKey(now));
+                setSelectedMobileDay(formatLocalDateKey(now));
               }}
-              className="px-3 h-8 rounded-full text-xs font-medium text-foreground hover:bg-secondary transition-colors cursor-pointer"
+              className="px-3.5 h-11 [@media(hover:hover)_and_(pointer:fine)]:h-8 rounded-full text-xs font-medium text-foreground hover:bg-secondary transition-colors cursor-pointer"
             >
               Today
             </button>
             <button
               type="button"
               onClick={() => shiftWeek(7)}
-              className="w-8 h-8 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer"
+              className="w-11 h-11 [@media(hover:hover)_and_(pointer:fine)]:w-8 [@media(hover:hover)_and_(pointer:fine)]:h-8 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer"
               aria-label="Next week"
             >
               <ChevronRight className="w-4 h-4" />
@@ -243,7 +552,7 @@ export default function MealPlanner({
         <button
           type="button"
           onClick={() => setShowGroceryDrawer(true)}
-          className="inline-flex items-center gap-2 h-9 px-4 rounded-full bg-foreground text-background hover:opacity-85 text-xs font-medium transition-opacity cursor-pointer"
+          className="inline-flex items-center gap-2 h-11 [@media(hover:hover)_and_(pointer:fine)]:h-9 px-4 rounded-full bg-foreground text-background hover:opacity-85 text-xs font-medium transition-opacity cursor-pointer"
         >
           <ShoppingBag className="w-3.5 h-3.5 text-primary" />
           <span>Grocery List</span>
@@ -253,25 +562,27 @@ export default function MealPlanner({
         </button>
       </div>
 
-      {/* Desktop 7-Day Planner Grid */}
+      {/* Weekly Schedule Views */}
       <AnimatePresence mode="wait">
-        <motion.div
-          key={formatDateKey(weekDays[0])}
+        <m.div
+          key={weekKey}
           initial={{ opacity: 0, y: 6 }}
           animate={{ opacity: 1, y: 0 }}
           exit={{ opacity: 0, y: -6 }}
           transition={{ duration: 0.18 }}
         >
-          <div className="hidden lg:grid grid-cols-7 gap-3">
+          {/* Wide Desktop 7-Day Planner Grid (xl+ so 7 columns stay comfortably readable alongside sidebar) */}
+          <div className="hidden xl:grid grid-cols-7 gap-3">
             {weekDays.map((day) => {
-              const dateStr = formatDateKey(day);
-              const today = isToday(day);
-              const dayEntries = getEntriesForDate(dateStr);
+              const dateStr = formatLocalDateKey(day);
+              const today = dateStr === todayKey;
+              const dayEntries = entriesByDate.get(dateStr) ?? [];
+              const shortWeekday = WEEKDAY_SHORT_FMT.format(day);
 
               return (
                 <div
                   key={dateStr}
-                  className={`flex flex-col min-h-[380px] rounded-2xl border p-3 transition-colors ${
+                  className={`flex flex-col min-h-[380px] rounded-2xl border p-3 transition-colors min-w-0 ${
                     today
                       ? "border-foreground/30 bg-card shadow-xs"
                       : "border-border bg-card/60"
@@ -281,7 +592,7 @@ export default function MealPlanner({
                   <div className="flex items-center justify-between pb-3 mb-3 border-b border-border/70">
                     <div>
                       <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
-                        {day.toLocaleDateString("en-US", { weekday: "short" })}
+                        {shortWeekday}
                       </p>
                       <div className="mt-1 flex items-center gap-1.5">
                         <span
@@ -300,9 +611,9 @@ export default function MealPlanner({
                       <button
                         type="button"
                         onClick={() => setAddingForDate(dateStr)}
-                        className="w-8 h-8 rounded-full border border-border flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer"
-                        title={`Add meal for ${day.toLocaleDateString("en-US", { weekday: "short" })}`}
-                        aria-label={`Add meal for ${day.toLocaleDateString("en-US", { weekday: "short" })}`}
+                        className="w-10 h-10 [@media(hover:hover)_and_(pointer:fine)]:w-8 [@media(hover:hover)_and_(pointer:fine)]:h-8 rounded-full border border-border flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer"
+                        title={`Add meal for ${shortWeekday}`}
+                        aria-label={`Add meal for ${FULL_DAY_FMT.format(day)}`}
                       >
                         <Plus className="w-3.5 h-3.5" />
                       </button>
@@ -310,7 +621,7 @@ export default function MealPlanner({
                   </div>
 
                   {/* Planned Meals */}
-                  <div className="flex-1 space-y-2">
+                  <div className="flex-1 space-y-2 min-w-0">
                     {dayEntries.length === 0 ? (
                       <div className="h-full flex flex-col items-center justify-center text-center py-8">
                         <p className="text-[11px] text-muted-foreground">Nothing planned</p>
@@ -321,36 +632,36 @@ export default function MealPlanner({
                         return (
                           <div
                             key={entry.id}
-                            className="group relative rounded-xl border border-border/80 bg-secondary/40 hover:bg-secondary/80 p-2.5 transition-all"
+                            className="group relative rounded-xl border border-border/80 bg-secondary/40 hover:bg-secondary/80 p-2.5 transition-all min-w-0"
                           >
                             <div className="flex items-center justify-between gap-1 mb-1">
-                              <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                              <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground truncate">
                                 {entry.mealType}
                               </span>
                               <button
                                 type="button"
-                                onClick={() => entry.id && onRemoveMeal(entry.id)}
-                                className="opacity-70 lg:opacity-0 lg:group-hover:opacity-100 focus-visible:opacity-100 p-0.5 text-muted-foreground hover:text-red-500 transition-opacity cursor-pointer"
+                                onClick={() => entry.id && handleSafeRemoveMeal(entry.id)}
+                                className="opacity-85 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 focus-visible:opacity-100 w-7 h-7 -mr-1 -my-1 rounded-full flex items-center justify-center text-muted-foreground hover:text-red-500 hover:bg-background/60 transition-opacity cursor-pointer shrink-0"
                                 title="Remove meal"
                                 aria-label={`Remove ${entry.recipeTitle}`}
                               >
-                                <X className="w-3 h-3" />
+                                <X className="w-3.5 h-3.5" />
                               </button>
                             </div>
                             <button
                               type="button"
                               onClick={() => onViewRecipe(entry.recipeId)}
-                              className="w-full text-left flex items-start gap-2 cursor-pointer"
+                              className="w-full text-left flex items-start gap-2 cursor-pointer min-w-0"
                             >
                               {matchedRecipe && (
                                 <MealThumb recipe={matchedRecipe} className="w-8 h-8 rounded-md mt-0.5" />
                               )}
                               <span className="min-w-0 flex-1 block">
-                                <span className="block text-xs font-medium text-foreground leading-snug line-clamp-2 group-hover:underline">
+                                <span className="block text-xs font-medium text-foreground leading-snug line-clamp-2 break-words group-hover:underline">
                                   {entry.recipeTitle}
                                 </span>
                                 <span className="block text-[10px] text-muted-foreground mt-0.5 tabular-nums">
-                                  {entry.servings} servings
+                                  {entry.servings} {entry.servings === 1 ? "serving" : "servings"}
                                 </span>
                               </span>
                             </button>
@@ -364,33 +675,56 @@ export default function MealPlanner({
             })}
           </div>
 
-          {/* Mobile / Tablet Day Strip + Focused Day Cards */}
-          <div className="lg:hidden space-y-5">
-            <div className="grid grid-cols-7 gap-1.5">
+          {/* Mobile & Tablet (incl. 1024px iPad Landscape) Day Strip + Focused Day Cards */}
+          <div className="xl:hidden space-y-5">
+            <div className="grid grid-cols-7 gap-1.5 sm:gap-2">
               {weekDays.map((day) => {
-                const dateStr = formatDateKey(day);
+                const dateStr = formatLocalDateKey(day);
                 const selected = selectedMobileDay === dateStr;
-                const hasMeals = getEntriesForDate(dateStr).length > 0;
+                const today = dateStr === todayKey;
+                const dayMeals = entriesByDate.get(dateStr) ?? [];
+                const hasMeals = dayMeals.length > 0;
+                const fullDayText = FULL_DAY_FMT.format(day);
+
                 return (
                   <button
                     key={dateStr}
                     type="button"
+                    aria-pressed={selected}
+                    aria-label={`${fullDayText}${today ? " (Today)" : ""}, ${dayMeals.length} ${
+                      dayMeals.length === 1 ? "meal" : "meals"
+                    } planned`}
                     onClick={() => setSelectedMobileDay(dateStr)}
-                    className={`flex flex-col items-center py-2.5 rounded-xl border text-xs transition-all cursor-pointer ${
+                    className={`relative flex flex-col items-center justify-center min-h-[64px] py-2.5 rounded-xl border text-xs transition-all cursor-pointer ${
                       selected
-                        ? "bg-foreground text-background border-foreground"
+                        ? "bg-foreground text-background border-foreground shadow-xs"
+                        : today
+                        ? "bg-card text-foreground border-primary ring-1 ring-primary/35 hover:bg-secondary"
                         : "bg-card text-foreground border-border hover:bg-secondary"
                     }`}
                   >
-                    <span className={`text-[10px] uppercase ${selected ? "opacity-80" : "text-muted-foreground"}`}>
-                      {day.toLocaleDateString("en-US", { weekday: "narrow" })}
+                    <span
+                      className={`text-[10px] uppercase font-medium ${
+                        selected
+                          ? "opacity-80"
+                          : today
+                          ? "text-primary-dark dark:text-primary font-semibold"
+                          : "text-muted-foreground"
+                      }`}
+                    >
+                      <span className="sm:hidden">{WEEKDAY_NARROW_FMT.format(day)}</span>
+                      <span className="hidden sm:inline">{WEEKDAY_SHORT_FMT.format(day)}</span>
                     </span>
                     <span className="text-sm font-semibold tabular-nums mt-0.5">
                       {day.getDate()}
                     </span>
                     <span
                       className={`mt-1 w-1.5 h-1.5 rounded-full ${
-                        hasMeals ? (selected ? "bg-primary" : "bg-primary-dark") : "bg-transparent"
+                        hasMeals
+                          ? selected
+                            ? "bg-primary"
+                            : "bg-primary-dark dark:bg-primary"
+                          : "bg-transparent"
                       }`}
                     />
                   </button>
@@ -400,25 +734,29 @@ export default function MealPlanner({
 
             {(() => {
               const activeDay =
-                weekDays.find((d) => formatDateKey(d) === selectedMobileDay) || weekDays[0];
-              const dateStr = formatDateKey(activeDay);
-              const entries = getEntriesForDate(dateStr);
+                weekDays.find((d) => formatLocalDateKey(d) === selectedMobileDay) || weekDays[0];
+              const dateStr = formatLocalDateKey(activeDay);
+              const today = dateStr === todayKey;
+              const entries = entriesByDate.get(dateStr) ?? [];
 
               return (
-                <div className="rounded-2xl border border-border bg-card p-4 space-y-4">
-                  <div className="flex items-center justify-between gap-2">
-                    <h3 className="text-sm font-semibold text-foreground">
-                      {activeDay.toLocaleDateString("en-US", {
-                        weekday: "long",
-                        month: "short",
-                        day: "numeric",
-                      })}
-                    </h3>
+                <div className="rounded-2xl border border-border bg-card p-4 sm:p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <h3 className="text-sm sm:text-base font-semibold text-foreground">
+                        {FULL_DAY_FMT.format(activeDay)}
+                      </h3>
+                      {today && (
+                        <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-primary/15 text-primary-dark dark:text-primary">
+                          Today
+                        </span>
+                      )}
+                    </div>
                     {onAddMeal && (
                       <button
                         type="button"
                         onClick={() => setAddingForDate(dateStr)}
-                        className="inline-flex items-center gap-1 h-9 sm:h-8 px-3 rounded-full bg-secondary hover:bg-secondary/80 text-xs font-medium text-foreground cursor-pointer shrink-0"
+                        className="inline-flex items-center gap-1.5 h-11 [@media(hover:hover)_and_(pointer:fine)]:h-9 px-3.5 rounded-full bg-secondary hover:bg-secondary/80 text-xs font-medium text-foreground cursor-pointer shrink-0"
                       >
                         <Plus className="w-3.5 h-3.5" />
                         <span>Add Meal</span>
@@ -455,15 +793,15 @@ export default function MealPlanner({
                                   {entry.recipeTitle}
                                 </span>
                                 <span className="block text-xs text-muted-foreground tabular-nums">
-                                  {entry.servings} servings
+                                  {entry.servings} {entry.servings === 1 ? "serving" : "servings"}
                                 </span>
                               </span>
                             </button>
                             <button
                               type="button"
-                              onClick={() => entry.id && onRemoveMeal(entry.id)}
-                              className="p-2 text-muted-foreground hover:text-red-500 cursor-pointer shrink-0"
-                              aria-label="Remove meal"
+                              onClick={() => entry.id && handleSafeRemoveMeal(entry.id)}
+                              className="w-11 h-11 rounded-full flex items-center justify-center text-muted-foreground hover:text-red-500 hover:bg-background/70 cursor-pointer shrink-0"
+                              aria-label={`Remove ${entry.recipeTitle}`}
                             >
                               <X className="w-4 h-4" />
                             </button>
@@ -476,21 +814,21 @@ export default function MealPlanner({
               );
             })()}
           </div>
-        </motion.div>
+        </m.div>
       </AnimatePresence>
 
       {/* Quick-Add Recipe to Day Modal */}
       <AnimatePresence>
         {addingForDate && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-            <motion.div
+          <div className="fixed inset-0 z-50 flex items-center justify-center py-3 sm:py-4 px-safe-3 sm:px-safe-4">
+            <m.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              onClick={() => setAddingForDate(null)}
+              onClick={closeQuickAdd}
               className="absolute inset-0 bg-black/50 backdrop-blur-[2px]"
             />
-            <motion.div
+            <m.div
               ref={quickAddRef}
               tabIndex={-1}
               role="dialog"
@@ -499,17 +837,17 @@ export default function MealPlanner({
               initial={{ opacity: 0, scale: 0.96, y: 8 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.96, y: 8 }}
-              className="relative w-full max-w-md rounded-2xl border border-border bg-background shadow-2xl overflow-hidden z-10 flex flex-col max-h-[min(85dvh,calc(100dvh-2rem))] outline-none"
+              className="relative w-full max-w-md rounded-2xl border border-border bg-background shadow-2xl overflow-hidden z-10 flex flex-col max-h-[min(85dvh,calc(100dvh-1.5rem))] outline-none"
             >
-              <div className="p-4 border-b border-border flex items-center justify-between shrink-0">
+              <div className="px-4 py-3 border-b border-border flex items-center justify-between shrink-0">
                 <div>
                   <h3 className="text-sm font-semibold text-foreground">Add to Meal Plan</h3>
-                  <p className="text-xs text-muted-foreground">{addingForDate}</p>
+                  <p className="text-xs text-muted-foreground">{addingForDateLabel}</p>
                 </div>
                 <button
                   type="button"
-                  onClick={() => setAddingForDate(null)}
-                  className="w-9 h-9 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary cursor-pointer"
+                  onClick={closeQuickAdd}
+                  className="w-11 h-11 [@media(hover:hover)_and_(pointer:fine)]:w-9 [@media(hover:hover)_and_(pointer:fine)]:h-9 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary cursor-pointer"
                   aria-label="Close meal picker"
                 >
                   <X className="w-4 h-4" />
@@ -517,13 +855,14 @@ export default function MealPlanner({
               </div>
 
               <div className="p-4 space-y-3 border-b border-border shrink-0">
-                <div className="flex gap-1.5">
+                <div className="grid grid-cols-4 gap-1.5" role="group" aria-label="Meal slot">
                   {MEAL_TYPES.map((mt) => (
                     <button
                       key={mt}
                       type="button"
+                      aria-pressed={addingMealType === mt}
                       onClick={() => setAddingMealType(mt)}
-                      className={`flex-1 h-9 sm:h-8 rounded-full text-xs font-medium transition-colors cursor-pointer ${
+                      className={`h-11 [@media(hover:hover)_and_(pointer:fine)]:h-8 rounded-full text-xs font-medium transition-colors cursor-pointer ${
                         addingMealType === mt
                           ? "bg-foreground text-background"
                           : "bg-secondary text-muted-foreground hover:text-foreground"
@@ -533,17 +872,60 @@ export default function MealPlanner({
                     </button>
                   ))}
                 </div>
+
+                {/* Optional Servings Stepper */}
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-muted-foreground">Servings</span>
+                  <div className="inline-flex items-center gap-1 rounded-full border border-border bg-secondary/60 p-0.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setAddingServings((prev) =>
+                          prev === null ? 2 : prev <= 1 ? null : prev - 1
+                        )
+                      }
+                      className="min-w-11 min-h-11 w-11 h-11 [@media(hover:hover)_and_(pointer:fine)]:min-w-0 [@media(hover:hover)_and_(pointer:fine)]:min-h-0 [@media(hover:hover)_and_(pointer:fine)]:w-7 [@media(hover:hover)_and_(pointer:fine)]:h-7 rounded-full flex items-center justify-center text-foreground hover:bg-background transition-colors cursor-pointer"
+                      aria-label="Decrease planned servings"
+                    >
+                      <Minus className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAddingServings(null)}
+                      className="min-h-11 [@media(hover:hover)_and_(pointer:fine)]:min-h-0 px-2.5 text-xs font-medium tabular-nums text-foreground cursor-pointer"
+                      title="Click to use each recipe's default servings"
+                    >
+                      {addingServings === null ? "Recipe default" : `${addingServings} servings`}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAddingServings((prev) => (prev === null ? 4 : prev + 1))}
+                      className="min-w-11 min-h-11 w-11 h-11 [@media(hover:hover)_and_(pointer:fine)]:min-w-0 [@media(hover:hover)_and_(pointer:fine)]:min-h-0 [@media(hover:hover)_and_(pointer:fine)]:w-7 [@media(hover:hover)_and_(pointer:fine)]:h-7 rounded-full flex items-center justify-center text-foreground hover:bg-background transition-colors cursor-pointer"
+                      aria-label="Increase planned servings"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
                 <div className="relative">
                   <Search className="w-4 h-4 text-muted-foreground absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
+                    aria-label="Filter recipes to add"
                     value={pickerQuery}
                     onChange={(e) => setPickerQuery(e.target.value)}
                     placeholder="Pick from your recipes..."
-                    className="w-full h-10 pl-10 pr-4 rounded-full bg-secondary text-base sm:text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/20"
+                    className="w-full h-11 [@media(hover:hover)_and_(pointer:fine)]:h-10 pl-10 pr-4 rounded-full bg-secondary text-base [@media(hover:hover)_and_(pointer:fine)]:text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/20"
                     autoFocus
                   />
                 </div>
+
+                {quickAddError && (
+                  <p role="alert" className="text-xs text-red-600 dark:text-red-400 px-1">
+                    {quickAddError}
+                  </p>
+                )}
               </div>
 
               <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-2 space-y-1">
@@ -556,14 +938,17 @@ export default function MealPlanner({
                     <button
                       key={r.id}
                       type="button"
+                      disabled={isAddingRecipeId !== null}
                       onClick={() => handleQuickAddRecipe(r)}
-                      className="w-full flex items-center gap-3 p-2 rounded-xl hover:bg-secondary text-left transition-colors cursor-pointer"
+                      className="w-full min-h-[56px] flex items-center gap-3 p-2 rounded-xl hover:bg-secondary text-left transition-colors cursor-pointer disabled:opacity-50"
                     >
                       <MealThumb recipe={r} className="w-10 h-10 rounded-lg" />
                       <span className="min-w-0 flex-1 block">
-                        <span className="block text-sm font-medium text-foreground truncate">{r.title}</span>
+                        <span className="block text-sm font-medium text-foreground truncate">
+                          {r.title}
+                        </span>
                         <span className="block text-xs text-muted-foreground">
-                          {r.cuisine} · {r.servings} servings
+                          {r.cuisine} · {addingServings ?? (r.servings || 4)} servings
                         </span>
                       </span>
                       <Plus className="w-4 h-4 text-muted-foreground shrink-0" />
@@ -571,7 +956,7 @@ export default function MealPlanner({
                   ))
                 )}
               </div>
-            </motion.div>
+            </m.div>
           </div>
         )}
       </AnimatePresence>
@@ -580,14 +965,14 @@ export default function MealPlanner({
       <AnimatePresence>
         {showGroceryDrawer && (
           <div className="fixed inset-0 z-50 flex justify-end">
-            <motion.div
+            <m.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               onClick={() => setShowGroceryDrawer(false)}
               className="absolute inset-0 bg-black/45 backdrop-blur-[2px]"
             />
-            <motion.div
+            <m.div
               ref={groceryDrawerRef}
               tabIndex={-1}
               role="dialog"
@@ -599,22 +984,59 @@ export default function MealPlanner({
               transition={{ type: "spring", damping: 30, stiffness: 320 }}
               className="relative w-full max-w-md bg-background border-l border-border h-full shadow-2xl flex flex-col z-10 pt-safe outline-none"
             >
-              <div className="min-h-14 sm:min-h-16 py-2 px-5 border-b border-border flex items-center justify-between shrink-0">
-                <div>
-                  <h3 className="text-sm font-semibold text-foreground">Weekly Grocery List</h3>
-                  <p className="text-xs text-muted-foreground">{weekRangeLabel}</p>
+              <div className="py-3 px-safe-5 border-b border-border space-y-2.5 shrink-0">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-foreground">Weekly Grocery List</h3>
+                    <p className="text-xs text-muted-foreground">{weekRangeLabel}</p>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {weeklyGroceries.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleCopyGroceryList}
+                        className="min-h-11 h-11 [@media(hover:hover)_and_(pointer:fine)]:min-h-0 [@media(hover:hover)_and_(pointer:fine)]:h-8 px-3.5 rounded-full border border-border bg-card hover:bg-secondary text-xs font-medium text-foreground inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        {copiedList ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-primary-dark dark:text-primary" strokeWidth={2.5} />
+                            <span>Copied</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            <span>Copy</span>
+                          </>
+                        )}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setShowGroceryDrawer(false)}
+                      className="w-11 h-11 [@media(hover:hover)_and_(pointer:fine)]:w-9 [@media(hover:hover)_and_(pointer:fine)]:h-9 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary cursor-pointer"
+                      aria-label="Close grocery list"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setShowGroceryDrawer(false)}
-                  className="w-9 h-9 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary cursor-pointer"
-                  aria-label="Close grocery list"
-                >
-                  <X className="w-4 h-4" />
-                </button>
+
+                {weeklyGroceries.length > 0 && (
+                  <div className="flex items-center justify-between gap-2">
+                    <UnitSystemToggle
+                      value={groceryUnitSystem}
+                      onChange={setGroceryUnitSystem}
+                      size="sm"
+                    />
+                    <span className="text-[11px] font-mono tabular-nums text-muted-foreground">
+                      {weeklyGroceries.filter((i) => checkedGroceries.has(i.key)).length} /{" "}
+                      {weeklyGroceries.length} checked
+                    </span>
+                  </div>
+                )}
               </div>
 
-              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 pt-2 pb-[max(1rem,env(safe-area-inset-bottom,0px))]">
+              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-safe-5 pt-2 pb-[max(1rem,env(safe-area-inset-bottom,0px))]">
                 {weeklyGroceries.length === 0 ? (
                   <div className="py-16 text-center space-y-2">
                     <ShoppingBag className="w-8 h-8 text-muted-foreground/40 mx-auto" />
@@ -627,18 +1049,21 @@ export default function MealPlanner({
                   <ul className="divide-y divide-border/70">
                     {weeklyGroceries.map((item) => {
                       const checked = checkedGroceries.has(item.key);
+                      const unitLabel = formatGroceryUnit(item.unit, item.amount);
                       return (
                         <li key={item.key}>
                           <button
                             type="button"
                             aria-pressed={checked}
-                            onClick={() => {
-                              const next = new Set(checkedGroceries);
-                              if (next.has(item.key)) next.delete(item.key);
-                              else next.add(item.key);
-                              setCheckedGroceries(next);
-                            }}
-                            className="w-full flex items-center justify-between gap-3 py-3 text-left cursor-pointer select-none"
+                            onClick={() =>
+                              updateCheckedGroceries((prev) => {
+                                const next = new Set(prev);
+                                if (next.has(item.key)) next.delete(item.key);
+                                else next.add(item.key);
+                                return next;
+                              })
+                            }
+                            className="w-full min-h-11 flex items-center justify-between gap-3 py-3 text-left cursor-pointer select-none"
                           >
                             <span className="flex items-center gap-3 min-w-0">
                               <span
@@ -650,12 +1075,17 @@ export default function MealPlanner({
                               >
                                 {checked && <Check className="w-2.5 h-2.5" strokeWidth={3} />}
                               </span>
-                              <span className={`text-sm capitalize break-words ${checked ? "line-through text-muted-foreground" : "text-foreground"}`}>
+                              <span
+                                className={`text-sm break-words ${
+                                  checked ? "line-through text-muted-foreground" : "text-foreground"
+                                }`}
+                              >
                                 {item.name}
                               </span>
                             </span>
                             <span className="font-mono text-xs tabular-nums text-muted-foreground shrink-0">
-                              {item.amount > 0 ? parseFloat(item.amount.toFixed(2)) : ""} {item.unit}
+                              {item.amount > 0 ? parseFloat(item.amount.toFixed(2)) : ""}{" "}
+                              {unitLabel}
                             </span>
                           </button>
                         </li>
@@ -672,24 +1102,24 @@ export default function MealPlanner({
                 );
                 if (activeCheckedCount === 0) return null;
                 return (
-                  <div className="px-4 pt-4 pb-[max(1rem,env(safe-area-inset-bottom,0px))] border-t border-border shrink-0">
+                  <div className="px-safe-4 pt-4 pb-[max(1rem,env(safe-area-inset-bottom,0px))] border-t border-border shrink-0">
                     <button
                       type="button"
                       onClick={() =>
-                        setCheckedGroceries((prev) => {
+                        updateCheckedGroceries((prev) => {
                           const next = new Set(prev);
                           weeklyGroceries.forEach((item) => next.delete(item.key));
                           return next;
                         })
                       }
-                      className="w-full h-10 rounded-full border border-border text-xs font-medium text-foreground hover:bg-secondary transition-colors cursor-pointer"
+                      className="w-full h-11 rounded-full border border-border text-xs font-medium text-foreground hover:bg-secondary transition-colors cursor-pointer"
                     >
                       Uncheck all ({activeCheckedCount})
                     </button>
                   </div>
                 );
               })()}
-            </motion.div>
+            </m.div>
           </div>
         )}
       </AnimatePresence>

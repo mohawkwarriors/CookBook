@@ -197,4 +197,126 @@ describe("timerStore", () => {
     expect(store.getTimersSnapshot().get(t2.id)?.state).toBe("done");
     expect(chimeSpy).toHaveBeenCalledTimes(1);
   });
+
+  it("scopes per-timer subscriptions, avoids 1s localStorage writes, supports adjustTimer, and guards expired pause & ?step=N deep links", async () => {
+    const store = await import("../timerStore");
+    store.__resetTimerStoreForTests();
+
+    const setItemSpy = vi.spyOn(window.localStorage, "setItem");
+
+    const tA = store.startTimer({
+      recipeKey: "cake",
+      recipeTitle: "Tres Leches",
+      recipePath: "/recipe/tres-leches-cake/cook",
+      stepIdx: 5,
+      stepIndex: 5,
+      stepNumber: 6,
+      stepText: "Bake for 20 minutes.",
+      durationSeconds: 1200,
+      permissionPromise: Promise.resolve("denied"),
+    });
+    expect(tA.recipePath).toBe("/recipe/tres-leches-cake/cook?step=6");
+
+    const tB = store.startTimer({
+      recipeKey: "soup",
+      recipeTitle: "Aush",
+      recipePath: "/cook",
+      stepIdx: 0,
+      stepNumber: 1,
+      stepText: "Simmer for 5 minutes.",
+      durationSeconds: 300,
+      permissionPromise: Promise.resolve("denied"),
+    });
+    expect(tB.recipePath).toBe("/");
+
+    let listenerACalls = 0;
+    let listenerBCalls = 0;
+    const unsubA = store.subscribeTimer(tA.id, () => {
+      listenerACalls += 1;
+    });
+    const unsubB = store.subscribeTimer(tB.id, () => {
+      listenerBCalls += 1;
+    });
+
+    const activeBefore = store.getActiveTimersSnapshot();
+    expect(activeBefore).toHaveLength(2);
+    expect(store.getActiveTimersSnapshot()).toBe(activeBefore);
+
+    setItemSpy.mockClear();
+
+    // Pure 1-second countdown tick MUST NOT write to localStorage
+    vi.setSystemTime(new Date(Date.now() + 1_000));
+    store.syncTimersNow(Date.now());
+    expect(setItemSpy).not.toHaveBeenCalled();
+
+    // Adjusting only timer A wakes listener A, NOT listener B, and preserves getValidatedTimer validity
+    listenerACalls = 0;
+    listenerBCalls = 0;
+    store.adjustTimer(tA.id, 60);
+    expect(listenerACalls).toBe(1);
+    expect(listenerBCalls).toBe(0);
+    expect(store.getTimerSnapshot(tA.id)?.remainingSeconds).toBe(1259);
+    expect(
+      store.getValidatedTimer(store.getTimersSnapshot(), "cake", 5, "Bake for 20 minutes.", 1200)
+    ).not.toBeNull();
+
+    // Pausing an already-expired running timer finishes cleanly as "done" instead of reviving to 1s
+    vi.setSystemTime(new Date(Date.now() + 400_000));
+    store.pauseTimer(tB.id);
+    expect(store.getTimerSnapshot(tB.id)?.state).toBe("done");
+
+    // Extending a done timer restarts it in running state
+    store.adjustTimer(tB.id, 120);
+    expect(store.getTimerSnapshot(tB.id)?.state).toBe("running");
+    expect(store.getTimerSnapshot(tB.id)?.remainingSeconds).toBe(120);
+
+    unsubA();
+    unsubB();
+  });
+
+  it("cancels server push immediately if timer is paused while scheduleServerTimerPush is in flight", async () => {
+    const notifMod = await import("../timerNotifications");
+    let resolveSchedule!: (v: boolean) => void;
+    const scheduleSpy = vi
+      .spyOn(notifMod, "scheduleServerTimerPush")
+      .mockImplementation(
+        () =>
+          new Promise<boolean>((resolve) => {
+            resolveSchedule = resolve;
+          })
+      );
+    const cancelSpy = vi
+      .spyOn(notifMod, "cancelServerTimerPush")
+      .mockResolvedValue(undefined);
+
+    const store = await import("../timerStore");
+    store.__resetTimerStoreForTests();
+
+    const t = store.startTimer({
+      recipeKey: "bread",
+      recipeTitle: "Focaccia",
+      recipePath: "/recipe/focaccia",
+      stepIdx: 1,
+      stepNumber: 2,
+      stepText: "Proof for 30 minutes.",
+      durationSeconds: 1800,
+      allowPush: true,
+      permissionPromise: Promise.resolve("granted"),
+    });
+
+    // Wait for permPromise.then to invoke scheduleServerTimerPush
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(scheduleSpy).toHaveBeenCalledTimes(1);
+
+    // Pause BEFORE schedule resolves (pushScheduled is still false)
+    store.pauseTimer(t.id);
+    expect(cancelSpy).not.toHaveBeenCalled();
+
+    // Now the in-flight schedule resolves true -> race guard MUST cancel the stale revision
+    resolveSchedule(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(cancelSpy).toHaveBeenCalledWith(t.id, t.revision);
+  });
 });

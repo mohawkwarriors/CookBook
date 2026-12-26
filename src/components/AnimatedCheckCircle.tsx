@@ -1,5 +1,5 @@
 import React from "react";
-import { motion, useReducedMotion } from "motion/react";
+import { m, useReducedMotion } from "motion/react";
 import { APPLE_EASE, APPLE_POP_SPRING, REDUCED_MOTION_TRANSITION } from "../lib/motionPresets";
 
 interface AnimatedCheckCircleProps {
@@ -20,7 +20,7 @@ export default function AnimatedCheckCircle({
   const prefersReducedMotion = Boolean(useReducedMotion());
 
   return (
-    <motion.span
+    <m.span
       initial={false}
       animate={
         prefersReducedMotion
@@ -44,7 +44,7 @@ export default function AnimatedCheckCircle({
         className={iconClassName}
         aria-hidden="true"
       >
-        <motion.path
+        <m.path
           d="M3 8.5 L6.5 12 L13 4.5"
           initial={false}
           animate={{
@@ -58,6 +58,6 @@ export default function AnimatedCheckCircle({
           }
         />
       </svg>
-    </motion.span>
+    </m.span>
   );
 }

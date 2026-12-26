@@ -38,9 +38,11 @@ interface Props {
   isExpanded: boolean;
   isSavingThis: boolean;
   isSavedThis: boolean;
+  savedLabel?: string;
   isLoadingDetails?: boolean;
   isCustomizingThis?: boolean;
   detailsError?: string | null;
+  saveError?: string | null;
   onExpand: () => void;
   onSelect: () => void;
   onQuickSave: () => void;
@@ -109,9 +111,11 @@ const TopRatedSearchCard: React.FC<Props> = ({
   isExpanded,
   isSavingThis,
   isSavedThis,
+  savedLabel = "Saved",
   isLoadingDetails = false,
   isCustomizingThis = false,
   detailsError = null,
+  saveError = null,
   onExpand,
   onSelect,
   onQuickSave,
@@ -151,7 +155,7 @@ const TopRatedSearchCard: React.FC<Props> = ({
                 target="_blank"
                 rel="noopener noreferrer"
                 title={`Open original source: ${recipe.source}`}
-                className="inline-flex items-center gap-1 text-xs font-medium px-2.5 py-0.5 rounded-full bg-secondary text-foreground hover:bg-foreground hover:text-background transition-colors truncate max-w-[220px] sm:max-w-none"
+                className="inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1 rounded-full bg-secondary text-foreground hover:bg-foreground hover:text-background transition-colors truncate max-w-[220px] sm:max-w-none"
               >
                 <span className="truncate">{recipe.source}</span>
                 <ExternalLink className="w-3 h-3 shrink-0 opacity-75" />
@@ -204,13 +208,13 @@ const TopRatedSearchCard: React.FC<Props> = ({
           )}
         </div>
 
-        {/* Desktop Actions */}
+        {/* Desktop & Tablet Actions */}
         <div className="hidden sm:flex items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={onQuickSave}
             disabled={isSavingThis || isSavedThis || isCustomizingThis}
-            className={`h-9 px-3.5 text-xs font-medium rounded-full border transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-70 ${
+            className={`min-h-11 [@media(hover:hover)_and_(pointer:fine)]:min-h-0 [@media(hover:hover)_and_(pointer:fine)]:h-9 px-3.5 text-xs font-medium rounded-full border transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-70 ${
               isSavedThis
                 ? "bg-primary/15 border-primary/40 text-foreground"
                 : "border-border text-foreground hover:bg-secondary"
@@ -221,7 +225,7 @@ const TopRatedSearchCard: React.FC<Props> = ({
             ) : isSavedThis ? (
               <>
                 <Check className="w-3.5 h-3.5 text-primary-dark" strokeWidth={2.5} />
-                <span>Saved</span>
+                <span>{savedLabel}</span>
               </>
             ) : (
               <>
@@ -235,7 +239,7 @@ const TopRatedSearchCard: React.FC<Props> = ({
             type="button"
             onClick={onSelect}
             disabled={isCustomizingThis || isSavingThis}
-            className="h-9 px-4 text-xs font-medium bg-foreground text-background rounded-full hover:opacity-85 transition-opacity flex items-center gap-1.5 cursor-pointer disabled:opacity-70"
+            className="min-h-11 [@media(hover:hover)_and_(pointer:fine)]:min-h-0 [@media(hover:hover)_and_(pointer:fine)]:h-9 px-4 text-xs font-medium bg-foreground text-background rounded-full hover:opacity-85 transition-opacity flex items-center gap-1.5 cursor-pointer disabled:opacity-70"
           >
             {isCustomizingThis ? (
               <>
@@ -299,13 +303,13 @@ const TopRatedSearchCard: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Mobile Actions */}
+      {/* Mobile Actions (>=44px touch height) */}
       <div className="grid grid-cols-2 gap-2 mt-3.5 pt-3.5 border-t border-border sm:hidden">
         <button
           type="button"
           onClick={onQuickSave}
           disabled={isSavingThis || isSavedThis || isCustomizingThis}
-          className={`h-9 text-xs font-medium rounded-full border flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-70 ${
+          className={`h-11 text-xs font-medium rounded-full border flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-70 ${
             isSavedThis
               ? "bg-primary/15 border-primary/40 text-foreground"
               : "border-border text-foreground hover:bg-secondary"
@@ -316,7 +320,7 @@ const TopRatedSearchCard: React.FC<Props> = ({
           ) : isSavedThis ? (
             <>
               <Check className="w-3.5 h-3.5 text-primary-dark" />
-              <span>Saved</span>
+              <span>{savedLabel}</span>
             </>
           ) : (
             <>
@@ -330,7 +334,7 @@ const TopRatedSearchCard: React.FC<Props> = ({
           type="button"
           onClick={onSelect}
           disabled={isCustomizingThis || isSavingThis}
-          className="h-9 text-xs font-medium bg-foreground text-background rounded-full flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-70"
+          className="h-11 text-xs font-medium bg-foreground text-background rounded-full flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-70"
         >
           {isCustomizingThis ? (
             <>
@@ -346,15 +350,35 @@ const TopRatedSearchCard: React.FC<Props> = ({
         </button>
       </div>
 
+      {/* Inline Save Error */}
+      {saveError && (
+        <div
+          role="alert"
+          className="mt-2.5 p-2.5 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-400 text-xs rounded-xl border border-red-200 dark:border-red-900/50 flex items-center justify-between gap-2"
+        >
+          <span>{saveError}</span>
+          <button
+            type="button"
+            onClick={onQuickSave}
+            className="min-h-9 px-2 font-semibold underline hover:no-underline cursor-pointer shrink-0"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
       {/* Inline error when Quick Save or Customize failed to hydrate while collapsed */}
-      {!isExpanded && detailsError && (
-        <div className="mt-2.5 p-2.5 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-400 text-xs rounded-xl border border-red-200 dark:border-red-900/50 flex items-center justify-between gap-2">
+      {!isExpanded && detailsError && !saveError && (
+        <div
+          role="alert"
+          className="mt-2.5 p-2.5 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-400 text-xs rounded-xl border border-red-200 dark:border-red-900/50 flex items-center justify-between gap-2"
+        >
           <span className="truncate">{detailsError}</span>
           {onRetryDetails && (
             <button
               type="button"
               onClick={onRetryDetails}
-              className="font-semibold underline hover:no-underline cursor-pointer shrink-0"
+              className="min-h-9 px-2 font-semibold underline hover:no-underline cursor-pointer shrink-0"
             >
               Retry
             </button>
@@ -363,20 +387,20 @@ const TopRatedSearchCard: React.FC<Props> = ({
       )}
 
       {/* Preview Accordion */}
-      <div className="mt-3 pt-2.5 border-t border-border/70">
+      <div className="mt-3 pt-1 border-t border-border/70">
         <button
           type="button"
           onClick={onExpand}
           aria-expanded={isExpanded}
-          className="w-full flex items-center justify-between py-1 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+          className="w-full min-h-11 [@media(hover:hover)_and_(pointer:fine)]:min-h-0 flex items-center justify-between py-2 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
         >
-          <span className="flex items-center gap-1.5 truncate">
+          <span className="flex items-center gap-1.5 min-w-0">
             {isLoadingDetails && !hasDetails ? (
               <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" />
             ) : (
               <Utensils className="w-3.5 h-3.5 shrink-0" />
             )}
-            <span>
+            <span className="truncate">
               {hasDetails
                 ? `Ingredients (${recipe.ingredients.length}) & Steps (${recipe.instructions.length})`
                 : isLoadingDetails
@@ -392,7 +416,7 @@ const TopRatedSearchCard: React.FC<Props> = ({
 
         {isExpanded && (
           isLoadingDetails && !hasDetails ? (
-            <div className="mt-3 pt-3 border-t border-border/70 space-y-2.5 text-xs">
+            <div className="mt-2 pt-3 border-t border-border/70 space-y-2.5 text-xs">
               <div className="flex items-center gap-2 text-muted-foreground">
                 <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                 <span>Loading full recipe ingredients &amp; steps...</span>
@@ -413,20 +437,23 @@ const TopRatedSearchCard: React.FC<Props> = ({
               </div>
             </div>
           ) : detailsError && !hasDetails ? (
-            <div className="mt-3 p-3 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-400 text-xs rounded-xl border border-red-200 dark:border-red-900/50 flex items-center justify-between gap-2">
+            <div
+              role="alert"
+              className="mt-2 p-3 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-400 text-xs rounded-xl border border-red-200 dark:border-red-900/50 flex items-center justify-between gap-2"
+            >
               <span>{detailsError}</span>
               {onRetryDetails && (
                 <button
                   type="button"
                   onClick={onRetryDetails}
-                  className="font-semibold underline hover:no-underline cursor-pointer shrink-0"
+                  className="min-h-9 px-2 font-semibold underline hover:no-underline cursor-pointer shrink-0"
                 >
                   Retry
                 </button>
               )}
             </div>
           ) : (
-            <div className="mt-3 pt-3 border-t border-border/70 space-y-2.5 text-xs">
+            <div className="mt-2 pt-3 border-t border-border/70 space-y-2.5 text-xs">
               {detailBadge && (
                 <div className="flex items-center justify-between gap-2">
                   <span
@@ -438,8 +465,8 @@ const TopRatedSearchCard: React.FC<Props> = ({
                 </div>
               )}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                <div className="bg-secondary/50 p-3.5 rounded-xl border border-border/60">
-                  <div className="flex items-center justify-between gap-2 font-semibold text-foreground mb-2 pb-1.5 border-b border-border/60">
+                <div className="bg-secondary/50 p-3.5 rounded-xl border border-border/60 min-w-0">
+                  <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-foreground mb-2 pb-1.5 border-b border-border/60">
                     <span className="flex items-center gap-1.5">
                       <Utensils className="w-3.5 h-3.5 text-muted-foreground" />
                       <span>Ingredients</span>
@@ -461,7 +488,7 @@ const TopRatedSearchCard: React.FC<Props> = ({
                       );
                       return (
                         <li key={i} className="flex items-baseline justify-between py-1.5 gap-2">
-                          <span className="text-foreground">
+                          <span className="text-foreground break-words min-w-0">
                             {getCleanIngredientDisplayName(ing)}
                           </span>
                           {qtyText && (
@@ -475,7 +502,7 @@ const TopRatedSearchCard: React.FC<Props> = ({
                   </ul>
                 </div>
 
-                <div className="bg-secondary/50 p-3.5 rounded-xl border border-border/60">
+                <div className="bg-secondary/50 p-3.5 rounded-xl border border-border/60 min-w-0">
                   <div className="flex items-center gap-1.5 font-semibold text-foreground mb-2 pb-1.5 border-b border-border/60">
                     <BookOpen className="w-3.5 h-3.5 text-muted-foreground" />
                     <span>Method</span>
@@ -486,7 +513,7 @@ const TopRatedSearchCard: React.FC<Props> = ({
                         <span className="w-5 h-5 rounded-full bg-foreground text-background font-semibold text-[10px] flex items-center justify-center shrink-0 mt-0.5 tabular-nums">
                           {i + 1}
                         </span>
-                        <span className="flex-1 text-foreground/90">{step}</span>
+                        <span className="flex-1 text-foreground/90 break-words">{step}</span>
                       </li>
                     ))}
                   </ol>

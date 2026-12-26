@@ -2,6 +2,7 @@ import { parseRecipeFromUrl } from "../../src/lib/recipeUrlParser";
 
 interface Env {
   GEMINI_API_KEY?: string;
+  GEMINI_MODEL?: string;
 }
 
 interface PagesContext {
@@ -52,6 +53,7 @@ export const onRequest = async (context: PagesContext): Promise<Response> => {
     const result = await parseRecipeFromUrl({
       url: rawUrl,
       geminiApiKey: env.GEMINI_API_KEY,
+      geminiModel: env.GEMINI_MODEL,
     });
 
     if (!result.ok) {

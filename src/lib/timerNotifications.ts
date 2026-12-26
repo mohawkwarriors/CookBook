@@ -27,25 +27,47 @@ const MAX_ACTION_LEN = 24;
 
 let dismissedInSession = false;
 let vapidConfigCache: { enabled: boolean; publicKey: string | null } | null = null;
+let vapidInFlightPromise: Promise<string | null> | null = null;
 let lastKnownSubscription: PushSubscription | null = null;
 let swListenersAttached = false;
+
+const PUSH_API_TIMEOUT_MS = 5_000;
+
+let cachedIOSNavRef: Navigator | undefined;
+let cachedIOSUA = "";
+let cachedIOSResult = false;
 
 export function isIOSDevice(): boolean {
   if (typeof navigator === "undefined") return false;
   const ua = navigator.userAgent || "";
-  if (/iPhone|iPad|iPod/i.test(ua)) return true;
-  // iPadOS 13+ reports Macintosh in UA with multi-touch support
-  return navigator.platform === "MacIntel" && (navigator.maxTouchPoints || 0) > 1;
+  if (cachedIOSNavRef === navigator && cachedIOSUA === ua) {
+    return cachedIOSResult;
+  }
+  const result =
+    /iPhone|iPad|iPod/i.test(ua) ||
+    (navigator.platform === "MacIntel" && (navigator.maxTouchPoints || 0) > 1);
+  cachedIOSNavRef = navigator;
+  cachedIOSUA = ua;
+  cachedIOSResult = result;
+  return result;
 }
+
+let cachedStandaloneWinRef: Window | undefined;
+let cachedStandaloneResult = false;
 
 export function isStandalonePWA(): boolean {
   if (typeof window === "undefined") return false;
+  if (cachedStandaloneWinRef === window) {
+    return cachedStandaloneResult;
+  }
   const matchesMedia =
     typeof window.matchMedia === "function" &&
     window.matchMedia("(display-mode: standalone)").matches;
   const iosStandalone =
-    (window.navigator as unknown as { standalone?: boolean }).standalone === true;
-  return Boolean(matchesMedia || iosStandalone);
+    (window.navigator as unknown as { standalone?: boolean } | undefined)?.standalone === true;
+  cachedStandaloneWinRef = window;
+  cachedStandaloneResult = Boolean(matchesMedia || iosStandalone);
+  return cachedStandaloneResult;
 }
 
 /**
@@ -173,18 +195,39 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array {
   return bytes;
 }
 
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs = PUSH_API_TIMEOUT_MS
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function getReadyRegistration(timeoutMs = 2500): Promise<ServiceWorkerRegistration | null> {
   if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
   try {
     const existing = await navigator.serviceWorker.getRegistration();
     if (existing?.active) return existing;
 
     return await Promise.race([
       navigator.serviceWorker.ready,
-      new Promise<null>((resolve) => window.setTimeout(() => resolve(null), timeoutMs)),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), timeoutMs);
+      }),
     ]);
   } catch {
     return null;
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
   }
 }
 
@@ -283,21 +326,33 @@ async function fetchVapidPublicKey(): Promise<string | null> {
   if (vapidConfigCache) {
     return vapidConfigCache.enabled ? vapidConfigCache.publicKey : null;
   }
-  try {
-    const res = await fetch("/api/timers/vapid-public-key", {
-      method: "GET",
-      headers: { Accept: "application/json" },
-    });
-    if (!res.ok) return null;
-    const data = (await res.json()) as { enabled?: boolean; publicKey?: string | null };
-    const enabled = Boolean(data?.enabled && typeof data.publicKey === "string" && data.publicKey.trim());
-    const publicKey = enabled ? data.publicKey!.trim() : null;
-    vapidConfigCache = { enabled, publicKey };
-    return publicKey;
-  } catch {
-    // Network/offline: don't cache permanently so next timer retries
-    return null;
+  if (vapidInFlightPromise) {
+    return vapidInFlightPromise;
   }
+
+  vapidInFlightPromise = (async () => {
+    try {
+      const res = await fetchWithTimeout("/api/timers/vapid-public-key", {
+        method: "GET",
+        headers: { Accept: "application/json" },
+      });
+      if (!res.ok) return null;
+      const data = (await res.json()) as { enabled?: boolean; publicKey?: string | null };
+      const enabled = Boolean(
+        data?.enabled && typeof data.publicKey === "string" && data.publicKey.trim()
+      );
+      const publicKey = enabled ? data.publicKey!.trim() : null;
+      vapidConfigCache = { enabled, publicKey };
+      return publicKey;
+    } catch {
+      // Network/offline: don't cache permanently so next timer retries
+      return null;
+    } finally {
+      vapidInFlightPromise = null;
+    }
+  })();
+
+  return vapidInFlightPromise;
 }
 
 async function ensurePushSubscription(): Promise<PushSubscription | null> {
@@ -344,7 +399,7 @@ export async function scheduleServerTimerPush(timer: TimerNotificationMeta): Pro
 
   const content = buildDoneNotificationContent(timer);
   try {
-    const res = await fetch("/api/timers/schedule", {
+    const res = await fetchWithTimeout("/api/timers/schedule", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -383,7 +438,7 @@ export async function cancelServerTimerPush(timerId: string, revision: string): 
   if (!subscription) return;
 
   try {
-    await fetch("/api/timers/cancel", {
+    await fetchWithTimeout("/api/timers/cancel", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -416,10 +471,12 @@ export function attachTimerServiceWorkerListeners(handlers: {
     } else if (data.type === "PUSH_SUBSCRIPTION_CHANGED") {
       lastKnownSubscription = null;
       vapidConfigCache = null;
+      vapidInFlightPromise = null;
       handlers.onSubscriptionChanged();
     } else if (data.type === "COOKBOOK_NAVIGATE" && typeof data.url === "string" && handlers.onNavigate) {
       const safe = sanitizeNotificationUrl(data.url);
-      if (safe !== window.location.pathname) {
+      const currentFull = `${window.location.pathname}${window.location.search || ""}`;
+      if (safe !== currentFull) {
         handlers.onNavigate(safe);
       }
     }

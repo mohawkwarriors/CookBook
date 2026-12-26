@@ -14,6 +14,7 @@ export default defineConfig(() => {
         srcDir: 'src',
         filename: 'sw.ts',
         registerType: 'autoUpdate',
+        injectRegister: false,
         includeAssets: ['apple-touch-icon.png', 'icon.svg', 'notification-badge-96x96.png'],
         manifest: {
           id: '/',
@@ -47,10 +48,15 @@ export default defineConfig(() => {
           ],
         },
         injectManifest: {
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globPatterns: ['assets/*.{js,css}', 'index.html'],
+          globIgnores: [
+            '**/RecipeFormModal-*.js',
+            '**/MealPlanner-*.js',
+            '**/RecipeBuilderGame-*.js',
+          ],
         },
         devOptions: {
-          enabled: true,
+          enabled: process.env.VITE_ENABLE_DEV_SW === 'true',
           type: 'module',
         },
       }),
@@ -61,9 +67,7 @@ export default defineConfig(() => {
         output: {
           manualChunks(id) {
             if (!id.includes('node_modules')) return;
-            if (id.includes('firebase')) return 'vendor-firebase';
-            if (id.includes('motion')) return 'vendor-motion';
-            if (id.includes('lucide-react')) return 'vendor-icons';
+            if (id.includes('firebase') || id.includes('re2js')) return 'vendor-firebase';
           },
         },
       },

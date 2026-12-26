@@ -1,5 +1,4 @@
-import React, { useId } from "react";
-import { motion, AnimatePresence } from "motion/react";
+import React, { memo, useId } from "react";
 import {
   Clock,
   CalendarClock,
@@ -32,7 +31,7 @@ interface StepScheduleBarProps {
   now: Date;
 }
 
-export default function StepScheduleBar({
+const StepScheduleBar = memo(function StepScheduleBar({
   analysis,
   schedule,
   isExpanded,
@@ -62,6 +61,18 @@ export default function StepScheduleBar({
     earliestFinishDayOffset >= 1 ||
     dayOffset >= 1 ||
     Boolean(schedule?.spansMultipleDays);
+
+  const extraDayOffset =
+    dayOffset >= 2
+      ? dayOffset
+      : earliestFinishDayOffset >= 2
+      ? earliestFinishDayOffset
+      : null;
+
+  const extraDayDate =
+    extraDayOffset !== null
+      ? new Date(now.getFullYear(), now.getMonth(), now.getDate() + extraDayOffset)
+      : null;
 
   const durationLabel = `~${formatTime(analysis.totalMinutes)}`;
 
@@ -123,7 +134,7 @@ export default function StepScheduleBar({
               <button
                 type="button"
                 onClick={onClear}
-                className="h-9 sm:h-8 px-3 sm:px-2.5 rounded-full text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-background/70 transition-colors cursor-pointer inline-flex items-center gap-1 focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
+                className="min-h-11 lg:min-h-0 lg:h-8 [@media(pointer:coarse)]:min-h-11 px-3 lg:px-2.5 rounded-full text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-background/70 transition-colors cursor-pointer inline-flex items-center gap-1 focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
               >
                 <X className="w-3 h-3" />
                 <span>Clear</span>
@@ -134,7 +145,7 @@ export default function StepScheduleBar({
               aria-expanded={isExpanded}
               aria-controls={panelId}
               onClick={onToggleExpanded}
-              className="h-9 sm:h-8 px-3.5 rounded-full border border-border bg-card text-foreground hover:bg-background text-xs font-medium transition-colors cursor-pointer inline-flex items-center gap-1.5 focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
+              className="min-h-11 lg:min-h-0 lg:h-8 [@media(pointer:coarse)]:min-h-11 px-3.5 rounded-full border border-border bg-card text-foreground hover:bg-background text-xs font-medium transition-colors cursor-pointer inline-flex items-center gap-1.5 focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
             >
               <Clock className="w-3.5 h-3.5 text-primary-dark dark:text-primary" />
               <span>{isExpanded ? "Hide" : schedule ? "Adjust" : "Set time"}</span>
@@ -147,162 +158,168 @@ export default function StepScheduleBar({
           </div>
         </div>
 
-        {/* Expanded Time & Smart Day Controls */}
-        <AnimatePresence initial={false}>
-          {isExpanded && (
-            <motion.div
-              id={panelId}
-              initial={{ height: 0, opacity: 0 }}
-              animate={{ height: "auto", opacity: 1 }}
-              exit={{ height: 0, opacity: 0 }}
-              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-              className="overflow-hidden border-t border-border/70"
-            >
-              <div className="px-4 py-3.5 space-y-3">
-                <div className="flex flex-wrap items-end gap-3">
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor={timeInputId}
-                      className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground"
-                    >
-                      Ready by
-                    </label>
-                    <input
-                      id={timeInputId}
-                      name="targetFinishTime"
-                      type="time"
-                      value={timeValue}
-                      onChange={(e) => onChangeTarget(e.target.value, dayOffset)}
-                      className="min-h-[44px] sm:min-h-[38px] px-3 rounded-xl border border-border bg-card text-foreground font-mono text-base sm:text-sm tabular-nums focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
-                    />
-                  </div>
-
-                  {/* Smart Multi-Day Toggle (shown only when multi-day / cross-midnight) */}
-                  {showDayToggle && (
-                    <div
-                      className="inline-flex rounded-full border border-border bg-card p-1"
-                      role="group"
-                      aria-label="Target completion day"
-                    >
-                      <button
-                        type="button"
-                        aria-pressed={dayOffset === 0}
-                        onClick={() => onChangeTarget(timeValue, 0)}
-                        className={`h-9 sm:h-7 px-3 rounded-full text-xs font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2 ${
-                          dayOffset === 0
-                            ? "bg-foreground text-background"
-                            : "text-muted-foreground hover:text-foreground"
-                        }`}
-                      >
-                        Today
-                      </button>
-                      <button
-                        type="button"
-                        aria-pressed={dayOffset === 1}
-                        onClick={() => onChangeTarget(timeValue, 1)}
-                        className={`h-9 sm:h-7 px-3 rounded-full text-xs font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2 ${
-                          dayOffset === 1
-                            ? "bg-foreground text-background"
-                            : "text-muted-foreground hover:text-foreground"
-                        }`}
-                      >
-                        Tomorrow
-                      </button>
-                      {dayOffset >= 2 && schedule && (
-                        <button
-                          type="button"
-                          aria-pressed={true}
-                          onClick={() => onChangeTarget(timeValue, dayOffset)}
-                          className="h-9 sm:h-7 px-3 rounded-full text-xs font-medium bg-foreground text-background transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
-                        >
-                          {getDayLabel(schedule.finishTime, now)}
-                        </button>
-                      )}
-                    </div>
-                  )}
+        {/* Expanded Time & Smart Day Controls (CSS grid-template-rows accordion) */}
+        <div
+          id={panelId}
+          inert={!isExpanded}
+          className={`grid transition-[grid-template-rows,opacity] duration-200 ease-out ${
+            isExpanded
+              ? "grid-rows-[1fr] opacity-100 border-t border-border/70"
+              : "grid-rows-[0fr] opacity-0"
+          }`}
+        >
+          <div className="overflow-hidden">
+            <div className="px-4 py-3.5 space-y-3">
+              <div className="flex flex-wrap items-end gap-3">
+                <div className="flex flex-col gap-1">
+                  <label
+                    htmlFor={timeInputId}
+                    className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground"
+                  >
+                    Ready by
+                  </label>
+                  <input
+                    id={timeInputId}
+                    name="targetFinishTime"
+                    type="time"
+                    value={timeValue}
+                    onChange={(e) => onChangeTarget(e.target.value, dayOffset)}
+                    className="min-h-11 lg:min-h-[38px] [@media(pointer:coarse)]:min-h-11 px-3 rounded-xl border border-border bg-card text-foreground font-mono text-base [@media(hover:hover)_and_(pointer:fine)]:text-sm tabular-nums focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
+                  />
                 </div>
 
-                {/* Computed Schedule Summary Strip */}
-                {schedule && (
-                  <div className="rounded-xl border border-border/80 bg-card/80 px-3.5 py-2.5 space-y-1 text-xs">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                        <span className="text-muted-foreground">Start at</span>
-                        <span className="font-mono font-semibold text-foreground tabular-nums">
-                          {scheduleStartLabel}
-                        </span>
-                        <ArrowRight className="w-3.5 h-3.5 text-muted-foreground" />
-                        <span className="text-muted-foreground">Ready by</span>
-                        <span className="font-mono font-semibold text-primary-dark dark:text-primary tabular-nums">
-                          {scheduleFinishLabel}
-                        </span>
-                      </div>
-
-                      <div className="font-mono text-[11px] text-muted-foreground tabular-nums">
-                        <span>{formatTime(schedule.totalMinutes)} total</span>
-                        {schedule.passiveMinutes >= 20 && (
-                          <span> ({formatDurationShort(schedule.passiveMinutes)} passive)</span>
-                        )}
-                      </div>
-                    </div>
-                    {analysis.isEstimatedFromTotalTime && (
-                      <p className="text-[11px] text-muted-foreground">
-                        Step times estimated from total cook time
-                      </p>
+                {/* Smart Multi-Day Toggle (shown only when multi-day / cross-midnight) */}
+                {showDayToggle && (
+                  <div
+                    className="inline-flex rounded-full border border-border bg-card p-1"
+                    role="group"
+                    aria-label="Target completion day"
+                  >
+                    <button
+                      type="button"
+                      aria-pressed={dayOffset === 0}
+                      onClick={() => onChangeTarget(timeValue, 0)}
+                      className={`min-h-11 lg:min-h-0 lg:h-7 [@media(pointer:coarse)]:min-h-11 px-3 rounded-full text-xs font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2 ${
+                        dayOffset === 0
+                          ? "bg-foreground text-background"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      Today
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={dayOffset === 1}
+                      onClick={() => onChangeTarget(timeValue, 1)}
+                      className={`min-h-11 lg:min-h-0 lg:h-7 [@media(pointer:coarse)]:min-h-11 px-3 rounded-full text-xs font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2 ${
+                        dayOffset === 1
+                          ? "bg-foreground text-background"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      Tomorrow
+                    </button>
+                    {extraDayOffset !== null && extraDayDate && (
+                      <button
+                        type="button"
+                        aria-pressed={dayOffset === extraDayOffset}
+                        onClick={() => onChangeTarget(timeValue, extraDayOffset)}
+                        className={`min-h-11 lg:min-h-0 lg:h-7 [@media(pointer:coarse)]:min-h-11 px-3 rounded-full text-xs font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2 ${
+                          dayOffset === extraDayOffset
+                            ? "bg-foreground text-background"
+                            : "text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        {getDayLabel(extraDayDate, now)}
+                      </button>
                     )}
                   </div>
                 )}
+              </div>
 
-                {/* Past Start-Time Warning */}
-                {isStartInPast && schedule && (
-                  <div
-                    role="status"
-                    className="rounded-xl border border-amber-300/80 dark:border-amber-800/70 bg-amber-50/90 dark:bg-amber-950/35 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs text-amber-900 dark:text-amber-200"
-                  >
-                    <div className="flex items-start sm:items-center gap-2">
-                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 sm:mt-0 text-amber-600 dark:text-amber-400" />
-                      <span>
-                        First step starts{" "}
-                        <strong className="font-semibold">
-                          {formatDurationShort(pastMinutes)} ago
-                        </strong>{" "}
-                        — earliest finish is{" "}
-                        <strong className="font-mono tabular-nums">
-                          {earliestFinishLabel}
-                        </strong>
+              {/* Computed Schedule Summary Strip */}
+              {schedule && (
+                <div className="rounded-xl border border-border/80 bg-card/80 px-3.5 py-2.5 space-y-1 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <span className="text-muted-foreground">Start at</span>
+                      <span className="font-mono font-semibold text-foreground tabular-nums">
+                        {scheduleStartLabel}
+                      </span>
+                      <ArrowRight className="w-3.5 h-3.5 text-muted-foreground" />
+                      <span className="text-muted-foreground">Ready by</span>
+                      <span className="font-mono font-semibold text-primary-dark dark:text-primary tabular-nums">
+                        {scheduleFinishLabel}
                       </span>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onChangeTarget(
-                            toTimeInputValue(earliestFinish),
-                            earliestFinishDayOffset
-                          )
-                        }
-                        className="h-7 px-2.5 rounded-full bg-amber-900 text-amber-50 dark:bg-amber-400 dark:text-neutral-950 text-[11px] font-semibold hover:opacity-90 transition-opacity cursor-pointer focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
-                      >
-                        Use {earliestFinishLabel}
-                      </button>
-                      {showDayToggle && dayOffset === 0 && (
-                        <button
-                          type="button"
-                          onClick={() => onChangeTarget(timeValue, 1)}
-                          className="h-7 px-2.5 rounded-full border border-amber-400/70 dark:border-amber-700 text-[11px] font-medium hover:bg-amber-100/70 dark:hover:bg-amber-900/40 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
-                        >
-                          Tomorrow
-                        </button>
+                    <div className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                      <span>{formatTime(schedule.totalMinutes)} total</span>
+                      {schedule.passiveMinutes >= 20 && (
+                        <span> ({formatDurationShort(schedule.passiveMinutes)} passive)</span>
                       )}
                     </div>
                   </div>
-                )}
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
+                  {analysis.isEstimatedFromTotalTime && (
+                    <p className="text-[11px] text-muted-foreground">
+                      Step times estimated from total cook time
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {/* Past Start-Time Warning */}
+              {isStartInPast && schedule && (
+                <div
+                  role="status"
+                  className="rounded-xl border border-amber-300/80 dark:border-amber-800/70 bg-amber-50/90 dark:bg-amber-950/35 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs text-amber-900 dark:text-amber-200"
+                >
+                  <div className="flex items-start sm:items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 sm:mt-0 text-amber-600 dark:text-amber-400" />
+                    <span>
+                      First step starts{" "}
+                      <strong className="font-semibold">
+                        {formatDurationShort(pastMinutes)} ago
+                      </strong>{" "}
+                      — earliest finish is{" "}
+                      <strong className="font-mono tabular-nums">
+                        {earliestFinishLabel}
+                      </strong>
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onChangeTarget(
+                          toTimeInputValue(earliestFinish),
+                          earliestFinishDayOffset
+                        )
+                      }
+                      className="min-h-11 lg:min-h-0 lg:h-7 [@media(pointer:coarse)]:min-h-11 px-3 lg:px-2.5 rounded-full bg-amber-900 text-amber-50 dark:bg-amber-400 dark:text-neutral-950 text-xs lg:text-[11px] font-semibold hover:opacity-90 transition-opacity cursor-pointer focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
+                    >
+                      Use {earliestFinishLabel}
+                    </button>
+                    {showDayToggle && dayOffset === 0 && (
+                      <button
+                        type="button"
+                        onClick={() => onChangeTarget(timeValue, 1)}
+                        className="min-h-11 lg:min-h-0 lg:h-7 [@media(pointer:coarse)]:min-h-11 px-3 lg:px-2.5 rounded-full border border-amber-400/70 dark:border-amber-700 text-xs lg:text-[11px] font-medium hover:bg-amber-100/70 dark:hover:bg-amber-900/40 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
+                      >
+                        Tomorrow
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
       </div>
     </>
   );
-}
+});
+
+export default StepScheduleBar;
+

@@ -1,5 +1,14 @@
-import React, { useState, useEffect, useRef, useMemo, Suspense, useSyncExternalStore } from "react";
-import { motion, AnimatePresence, useMotionValue, useTransform, useReducedMotion } from "motion/react";
+import React, {
+  memo,
+  useState,
+  useEffect,
+  useRef,
+  useMemo,
+  useCallback,
+  Suspense,
+  useSyncExternalStore,
+} from "react";
+import { m, AnimatePresence, useMotionValue, useTransform, useReducedMotion } from "motion/react";
 import {
   X,
   Clock,
@@ -16,6 +25,9 @@ import {
   Utensils,
   Bookmark,
   Share2,
+  MoreHorizontal,
+  RotateCcw,
+  Sun,
 } from "lucide-react";
 import { Recipe, MealPlanEntry, MeasurementSystem, Ingredient } from "../types";
 import { formatLocalDateKey } from "../lib/dateKeys";
@@ -36,15 +48,19 @@ import { lazyWithRetry, ViewErrorBoundary } from "../lib/lazyWithRetry";
 
 const CookingMode = lazyWithRetry(() => import("./CookingMode"), "cooking-mode");
 import { formatTime, getMealTypeColor } from "../lib/utils";
-import { parseInstructionChapters, parseIngredientGroups } from "../lib/recipeComponents";
+import {
+  parseInstructionChapters,
+  parseIngredientGroups,
+  normalizeComponentKey,
+} from "../lib/recipeComponents";
 import { parseDisplayNotes } from "../lib/recipeNotes";
 import {
+  convertStepTemperatures,
   formatIngredientMeasurement,
   getCleanIngredientDisplayName,
   getRecipeDefaultUnitSystem,
 } from "../lib/ingredientMeasurements";
 import {
-  StepBlockItem,
   InstructionBlock,
   buildInstructionBlocks,
   analyzeRecipeSchedule,
@@ -58,9 +74,10 @@ import {
   subscribeRunningState,
 } from "../lib/timerStore";
 import { useBodyScrollLock } from "../hooks/useBodyScrollLock";
-import { useWakeLock } from "../hooks/useWakeLock";
+import { useDialogFocusTrap } from "../hooks/useDialogFocusTrap";
+import { isWakeLockSupported, useWakeLock, useWakeLockStatus } from "../hooks/useWakeLock";
 
-interface RecipeModalProps {
+export interface RecipeModalProps {
   recipe: Recipe | null;
   isOpen: boolean;
   isAdmin?: boolean;
@@ -78,6 +95,15 @@ interface RecipeModalProps {
   onAddToCalendar: (entry: Omit<MealPlanEntry, "id">) => Promise<void>;
 }
 
+interface PersistedCookingProgress {
+  servings?: number;
+  unitSystem?: MeasurementSystem;
+  completedSteps?: number[];
+  completedIngredients?: number[];
+}
+
+const SCALE_MULTIPLIERS = [0.5, 1, 2] as const;
+
 const formatIngredientName = (name: string) => {
   if (!name) return "";
   const lowerExceptions = ["and", "or", "with", "in", "of", "to", "for"];
@@ -93,7 +119,31 @@ const formatIngredientName = (name: string) => {
     .join(" ");
 };
 
-export default function RecipeModal({
+function formatServingsDisplay(value: number): string {
+  if (Math.abs(value - 0.5) < 0.01) return "½";
+  const rounded = Math.round(value * 4) / 4;
+  if (Number.isInteger(rounded)) return String(rounded);
+  return parseFloat(rounded.toFixed(2)).toString();
+}
+
+function getProgressStorageKey(recipeKey: string): string {
+  return `cookbook_progress_${recipeKey}`;
+}
+
+function loadCookingProgress(recipeKey: string): PersistedCookingProgress | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = sessionStorage.getItem(getProgressStorageKey(recipeKey));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object") return null;
+    return parsed as PersistedCookingProgress;
+  } catch {
+    return null;
+  }
+}
+
+export const RecipeModal = memo(function RecipeModal({
   recipe,
   isOpen,
   isAdmin,
@@ -116,26 +166,38 @@ export default function RecipeModal({
   const [plannerMeal, setPlannerMeal] = useState<"Breakfast" | "Lunch" | "Dinner" | "Snack">("Dinner");
   const [showPlannerBar, setShowPlannerBar] = useState(false);
   const [isPlanning, setIsPlanning] = useState(false);
+  const [planError, setPlanError] = useState<string | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [showHeaderOverflow, setShowHeaderOverflow] = useState(false);
   const [plannedSuccess, setPlannedSuccess] = useState(false);
   const [completedSteps, setCompletedSteps] = useState<Set<number>>(new Set());
   const [completedIngredients, setCompletedIngredients] = useState<Set<number>>(new Set());
   const [collapsedChapters, setCollapsedChapters] = useState<Set<string>>(new Set());
   const [collapsedIngredientGroups, setCollapsedIngredientGroups] = useState<Set<string>>(new Set());
   const [internalCookingModeOpen, setInternalCookingModeOpen] = useState(false);
+  const [keepAwake, setKeepAwake] = useState(false);
   const isCookingModeOpen =
     controlledCookingModeOpen !== undefined ? controlledCookingModeOpen : internalCookingModeOpen;
-  const setIsCookingModeOpen = (open: boolean) => {
-    if (onCookingModeChange) {
-      onCookingModeChange(open);
-    } else {
-      setInternalCookingModeOpen(open);
-    }
-  };
+  const setIsCookingModeOpen = useCallback(
+    (open: boolean) => {
+      if (onCookingModeChange) {
+        onCookingModeChange(open);
+      } else {
+        setInternalCookingModeOpen(open);
+      }
+    },
+    [onCookingModeChange]
+  );
   const [linkCopied, setLinkCopied] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
+  const plannedTimerRef = useRef<number | null>(null);
+  const scrollTimerRef = useRef<number | null>(null);
   const [isIngredientsCollapsed, setIsIngredientsCollapsed] = useState(false);
+  const [isMobileViewport, setIsMobileViewport] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth < 768 : false
+  );
   const [ingScrollFade, setIngScrollFade] = useState({ top: false, bottom: false });
   const [isScheduleExpanded, setIsScheduleExpanded] = useState(false);
   const [targetTimeValue, setTargetTimeValue] = useState("");
@@ -144,12 +206,21 @@ export default function RecipeModal({
   const [heroImgFailed, setHeroImgFailed] = useState(false);
   const bodyRef = useRef<HTMLDivElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
-  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const overflowMenuRef = useRef<HTMLDivElement>(null);
   const ingredientsScrollRef = useRef<HTMLDivElement>(null);
   const prefersReducedMotion = Boolean(useReducedMotion());
   const bodyScrollY = useMotionValue(0);
   const heroParallaxY = useTransform(bodyScrollY, [0, 320], [0, 26]);
   const [showStickyTitle, setShowStickyTitle] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return;
+    const mq = window.matchMedia("(max-width: 767px)");
+    setIsMobileViewport(mq.matches);
+    const onChange = (e: MediaQueryListEvent) => setIsMobileViewport(e.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
 
   useEffect(() => {
     setHeroImgFailed(false);
@@ -187,7 +258,9 @@ export default function RecipeModal({
     () => Boolean(isOpen && recipe && hasRunningTimerForRecipe(activeTimerRecipeKey)),
     () => false
   );
-  useWakeLock(hasRunningRecipeTimer);
+  const wakeLockSupported = isWakeLockSupported();
+  useWakeLock(Boolean(isOpen && recipe && (hasRunningRecipeTimer || keepAwake)));
+  const wakeLockStatus = useWakeLockStatus();
 
   const parsedMethod = useMemo(
     () => parseInstructionChapters(recipe?.instructions ?? []),
@@ -201,6 +274,63 @@ export default function RecipeModal({
         parsedMethod.chapters.map((c) => c.title)
       ),
     [recipe?.ingredients, parsedMethod.chapters]
+  );
+
+  const checkableIngredientIndexSet = useMemo(() => {
+    if (!recipe) return new Set<number>();
+    if (parsedIngredients.isGrouped) {
+      const set = new Set<number>();
+      for (const group of parsedIngredients.groups) {
+        for (const item of group.items) {
+          set.add(item.originalIdx);
+        }
+      }
+      return set;
+    }
+    return new Set(recipe.ingredients.map((_, idx) => idx));
+  }, [recipe, parsedIngredients.isGrouped, parsedIngredients.groups]);
+
+  const checkableIngredientCount = checkableIngredientIndexSet.size;
+  const checkedIngredientCount = useMemo(() => {
+    let count = 0;
+    for (const idx of completedIngredients) {
+      if (checkableIngredientIndexSet.has(idx)) count += 1;
+    }
+    return count;
+  }, [completedIngredients, checkableIngredientIndexSet]);
+
+  const flatInstructionBlocks = useMemo(() => {
+    if (!recipe || parsedMethod.isMultiComponent) return [];
+    return buildInstructionBlocks(
+      recipe.instructions.map((step, idx) => ({
+        step,
+        idx,
+        displayNumber: idx + 1,
+      }))
+    );
+  }, [recipe, parsedMethod.isMultiComponent]);
+
+  const chapterBlocksById = useMemo(() => {
+    const map = new Map<string, InstructionBlock[]>();
+    if (!parsedMethod.isMultiComponent) return map;
+    for (const chapter of parsedMethod.chapters) {
+      map.set(
+        chapter.id,
+        buildInstructionBlocks(
+          chapter.steps.map((s, localIdx) => ({
+            step: s.text,
+            idx: s.originalIdx,
+            displayNumber: localIdx + 1,
+          }))
+        )
+      );
+    }
+    return map;
+  }, [parsedMethod.isMultiComponent, parsedMethod.chapters]);
+
+  const displayNotes = useMemo(
+    () => (recipe ? parseDisplayNotes(recipe.notes, recipe.sourceUrl) : []),
+    [recipe]
   );
 
   const scheduleAnalysis = useMemo(
@@ -220,27 +350,30 @@ export default function RecipeModal({
     return scheduleAnalysis.orderedStepIndices.find((idx) => !completedSteps.has(idx)) ?? null;
   }, [scheduleAnalysis, computedSchedule, completedSteps]);
 
-  const handleChangeScheduleTarget = (nextTime: string, nextDayOffset: number) => {
-    setTargetTimeValue(nextTime);
-    setTargetDayOffset(nextDayOffset);
-    setScheduleNow(new Date());
-    if (recipe?.id) {
-      try {
-        if (nextTime) {
-          sessionStorage.setItem(
-            `cookbook_schedule_${recipe.id}`,
-            JSON.stringify({ timeValue: nextTime, dayOffset: nextDayOffset })
-          );
-        } else {
-          sessionStorage.removeItem(`cookbook_schedule_${recipe.id}`);
+  const handleChangeScheduleTarget = useCallback(
+    (nextTime: string, nextDayOffset: number) => {
+      setTargetTimeValue(nextTime);
+      setTargetDayOffset(nextDayOffset);
+      setScheduleNow(new Date());
+      if (recipe?.id) {
+        try {
+          if (nextTime) {
+            sessionStorage.setItem(
+              `cookbook_schedule_${recipe.id}`,
+              JSON.stringify({ timeValue: nextTime, dayOffset: nextDayOffset })
+            );
+          } else {
+            sessionStorage.removeItem(`cookbook_schedule_${recipe.id}`);
+          }
+        } catch {
+          // Ignore sessionStorage errors in restricted environments
         }
-      } catch {
-        // Ignore sessionStorage errors in restricted environments
       }
-    }
-  };
+    },
+    [recipe?.id]
+  );
 
-  const handleClearSchedule = () => {
+  const handleClearSchedule = useCallback(() => {
     setTargetTimeValue("");
     setTargetDayOffset(0);
     if (recipe?.id) {
@@ -250,100 +383,155 @@ export default function RecipeModal({
         // Ignore sessionStorage errors
       }
     }
-  };
+  }, [recipe?.id]);
 
-  const scrollIngredientsToGroup = (chapterTitle: string) => {
-    if (!parsedIngredients.isGrouped) return;
-    const normalized = chapterTitle.trim().toLowerCase();
-    const matchingGroup = parsedIngredients.groups.find(
-      (g) => g.title.trim().toLowerCase() === normalized
-    );
-    if (!matchingGroup) return;
+  const handleToggleScheduleExpanded = useCallback(() => {
+    setIsScheduleExpanded((v) => !v);
+  }, []);
 
-    const wasCollapsed = collapsedIngredientGroups.has(matchingGroup.id);
-    if (wasCollapsed) {
-      setCollapsedIngredientGroups((prev) => {
-        const next = new Set(prev);
-        next.delete(matchingGroup.id);
-        return next;
-      });
-    }
-
-    if (window.innerWidth < 768) return;
-    const scrollEl = ingredientsScrollRef.current;
-    if (!scrollEl) return;
-
-    const doScroll = () => {
-      if (scrollEl.scrollHeight <= scrollEl.clientHeight + 2) return;
-      const target = scrollEl.querySelector<HTMLElement>(
-        `[data-ing-group-id="${matchingGroup.id}"]`
+  const scrollIngredientsToGroup = useCallback(
+    (chapterTitle: string) => {
+      if (!parsedIngredients.isGrouped) return;
+      const normalized = normalizeComponentKey(chapterTitle);
+      const matchingGroup = parsedIngredients.groups.find(
+        (g) => normalizeComponentKey(g.title) === normalized
       );
-      if (!target) return;
-      const targetTop = target.offsetTop - 8;
-      scrollEl.scrollTo({ top: Math.max(0, targetTop), behavior: "smooth" });
-    };
+      if (!matchingGroup) return;
 
-    if (wasCollapsed) {
-      setTimeout(doScroll, 80);
-    } else {
-      doScroll();
-    }
-  };
+      const wasCollapsed = collapsedIngredientGroups.has(matchingGroup.id);
+      if (wasCollapsed) {
+        setCollapsedIngredientGroups((prev) => {
+          const next = new Set(prev);
+          next.delete(matchingGroup.id);
+          return next;
+        });
+      }
 
-  const toggleIngredientGroupCollapsed = (groupId: string) => {
+      if (typeof window === "undefined" || window.innerWidth < 768) return;
+      const scrollEl = ingredientsScrollRef.current;
+      if (!scrollEl) return;
+
+      const doScroll = () => {
+        if (scrollEl.scrollHeight <= scrollEl.clientHeight + 2) return;
+        const target = scrollEl.querySelector<HTMLElement>(
+          `[data-ing-group-id="${matchingGroup.id}"]`
+        );
+        if (!target) return;
+        const targetTop = target.offsetTop - 8;
+        scrollEl.scrollTo({
+          top: Math.max(0, targetTop),
+          behavior: prefersReducedMotion ? "auto" : "smooth",
+        });
+      };
+
+      if (wasCollapsed) {
+        if (scrollTimerRef.current !== null) {
+          window.clearTimeout(scrollTimerRef.current);
+        }
+        scrollTimerRef.current = window.setTimeout(() => {
+          scrollTimerRef.current = null;
+          doScroll();
+        }, 80);
+      } else {
+        doScroll();
+      }
+    },
+    [parsedIngredients.isGrouped, parsedIngredients.groups, collapsedIngredientGroups, prefersReducedMotion]
+  );
+
+  const toggleIngredientGroupCollapsed = useCallback((groupId: string) => {
     setCollapsedIngredientGroups((prev) => {
       const next = new Set(prev);
       if (next.has(groupId)) next.delete(groupId);
       else next.add(groupId);
       return next;
     });
-  };
+  }, []);
 
-  const toggleStepComplete = (stepIdx: number) => {
+  const toggleStepComplete = useCallback((stepIdx: number) => {
     setCompletedSteps((prev) => {
       const next = new Set(prev);
       if (next.has(stepIdx)) next.delete(stepIdx);
       else next.add(stepIdx);
       return next;
     });
-  };
+  }, []);
 
-  const toggleIngredientComplete = (ingIdx: number) => {
+  const toggleIngredientComplete = useCallback((ingIdx: number) => {
     setCompletedIngredients((prev) => {
       const next = new Set(prev);
       if (next.has(ingIdx)) next.delete(ingIdx);
       else next.add(ingIdx);
       return next;
     });
-  };
+  }, []);
 
-  const toggleChapterCollapsed = (chapterId: string, chapterTitle: string) => {
-    setCollapsedChapters((prev) => {
-      const next = new Set(prev);
-      const willExpand = next.has(chapterId);
-      if (willExpand) {
-        next.delete(chapterId);
-        scrollIngredientsToGroup(chapterTitle);
-      } else {
-        next.add(chapterId);
-      }
-      return next;
-    });
-  };
+  const toggleChapterCollapsed = useCallback(
+    (chapterId: string, chapterTitle: string) => {
+      setCollapsedChapters((prev) => {
+        const next = new Set(prev);
+        const willExpand = next.has(chapterId);
+        if (willExpand) {
+          next.delete(chapterId);
+          scrollIngredientsToGroup(chapterTitle);
+        } else {
+          next.add(chapterId);
+        }
+        return next;
+      });
+    },
+    [scrollIngredientsToGroup]
+  );
 
   const activeRecipeKey = recipe?.id ?? recipe?.title ?? null;
+  const hydratedProgressKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (recipe && isOpen) {
-      setServings(recipe.servings || 4);
-      setUnitSystem(getRecipeDefaultUnitSystem(recipe));
+      const baseServings = recipe.servings || 4;
+      const defaultSystem = getRecipeDefaultUnitSystem(recipe);
+      const savedProgress = loadCookingProgress(activeTimerRecipeKey);
+
+      const restoredServings =
+        savedProgress &&
+        typeof savedProgress.servings === "number" &&
+        Number.isFinite(savedProgress.servings) &&
+        savedProgress.servings >= 0.5 &&
+        savedProgress.servings <= 999
+          ? savedProgress.servings
+          : baseServings;
+
+      const restoredUnitSystem: MeasurementSystem =
+        savedProgress?.unitSystem === "grams" || savedProgress?.unitSystem === "volume"
+          ? savedProgress.unitSystem
+          : defaultSystem;
+
+      const restoredSteps = Array.isArray(savedProgress?.completedSteps)
+        ? savedProgress.completedSteps.filter(
+            (idx) => Number.isInteger(idx) && idx >= 0 && idx < recipe.instructions.length
+          )
+        : [];
+
+      const restoredIngredients = Array.isArray(savedProgress?.completedIngredients)
+        ? savedProgress.completedIngredients.filter(
+            (idx) => Number.isInteger(idx) && idx >= 0 && idx < recipe.ingredients.length
+          )
+        : [];
+
+      setServings(restoredServings);
+      setUnitSystem(restoredUnitSystem);
+      setCompletedSteps(new Set(restoredSteps));
+      setCompletedIngredients(new Set(restoredIngredients));
+      hydratedProgressKeyRef.current = activeTimerRecipeKey;
+
       const todayStr = formatLocalDateKey(new Date());
       setPlannerDate(todayStr);
       setPlannedSuccess(false);
+      setPlanError(null);
+      setDeleteError(null);
       setShowPlannerBar(false);
       setShowDeleteConfirm(false);
-      setCompletedSteps(new Set());
-      setCompletedIngredients(new Set());
+      setShowHeaderOverflow(false);
       setCollapsedChapters(new Set());
       setCollapsedIngredientGroups(new Set());
       setInternalCookingModeOpen(false);
@@ -388,13 +576,55 @@ export default function RecipeModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeRecipeKey, isOpen]);
 
+  // Persist servings, unit toggle, and checked progress to sessionStorage
+  useEffect(() => {
+    if (!isOpen || !recipe || hydratedProgressKeyRef.current !== activeTimerRecipeKey) return;
+    try {
+      const payload: PersistedCookingProgress = {
+        servings,
+        unitSystem,
+        completedSteps: Array.from(completedSteps),
+        completedIngredients: Array.from(completedIngredients),
+      };
+      sessionStorage.setItem(getProgressStorageKey(activeTimerRecipeKey), JSON.stringify(payload));
+    } catch {
+      // Ignore sessionStorage errors
+    }
+  }, [isOpen, recipe, activeTimerRecipeKey, servings, unitSystem, completedSteps, completedIngredients]);
+
+  const handleResetProgress = useCallback(() => {
+    setCompletedSteps(new Set());
+    setCompletedIngredients(new Set());
+    if (recipe) {
+      setServings(recipe.servings || 4);
+    }
+    try {
+      sessionStorage.removeItem(getProgressStorageKey(activeTimerRecipeKey));
+    } catch {
+      // ignore
+    }
+  }, [recipe, activeTimerRecipeKey]);
+
+  // Clean up all timers on unmount
   useEffect(() => {
     return () => {
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      if (plannedTimerRef.current !== null) window.clearTimeout(plannedTimerRef.current);
+      if (scrollTimerRef.current !== null) window.clearTimeout(scrollTimerRef.current);
     };
   }, []);
+
+  // Close mobile overflow menu on outside pointer click
+  useEffect(() => {
+    if (!showHeaderOverflow) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (overflowMenuRef.current && e.target instanceof Node && !overflowMenuRef.current.contains(e.target)) {
+        setShowHeaderOverflow(false);
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    return () => window.removeEventListener("pointerdown", onPointerDown);
+  }, [showHeaderOverflow]);
 
   const handleShareRecipe = async () => {
     if (!recipe) return;
@@ -432,7 +662,6 @@ export default function RecipeModal({
         copyTimerRef.current = null;
       }, 2000);
     } catch {
-      // Fallback for restricted clipboard contexts
       window.prompt("Copy recipe link:", targetUrl);
     }
   };
@@ -441,35 +670,35 @@ export default function RecipeModal({
   useEffect(() => {
     if (!isOpen || !targetTimeValue) return;
     setScheduleNow(new Date());
-    const interval = setInterval(() => {
+    const interval = window.setInterval(() => {
       setScheduleNow(new Date());
     }, 30_000);
-    return () => clearInterval(interval);
+    return () => window.clearInterval(interval);
   }, [isOpen, targetTimeValue]);
 
-  // Move focus into dialog on open and restore to trigger element on close
-  useEffect(() => {
-    if (!isOpen || !recipe) return;
-    previousFocusRef.current = document.activeElement as HTMLElement | null;
-    const timer = setTimeout(() => {
-      const overlay = overlayRef.current;
-      if (!overlay) return;
-      const firstFocusable = overlay.querySelector<HTMLElement>(
-        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-      );
-      (firstFocusable || overlay).focus();
-    }, 30);
+  // Shared dialog focus trap + stacked Escape unwinding (sub-panels close before whole modal)
+  const handleModalEscape = useCallback(() => {
+    if (showHeaderOverflow) {
+      setShowHeaderOverflow(false);
+      return;
+    }
+    if (showDeleteConfirm) {
+      setShowDeleteConfirm(false);
+      return;
+    }
+    if (showPlannerBar) {
+      setShowPlannerBar(false);
+      return;
+    }
+    onClose();
+  }, [showHeaderOverflow, showDeleteConfirm, showPlannerBar, onClose]);
 
-    return () => {
-      clearTimeout(timer);
-      const prev = previousFocusRef.current;
-      if (prev && typeof prev.focus === "function" && document.contains(prev)) {
-        prev.focus();
-      }
-    };
-  }, [isOpen, recipe?.id]);
+  useDialogFocusTrap(Boolean(isOpen && recipe), overlayRef, undefined, {
+    suspended: isCookingModeOpen || isSuspended,
+    onEscape: handleModalEscape,
+  });
 
-  // Track overflow fades on the desktop Ingredients scroll pane
+  // Track overflow fades on the desktop Ingredients scroll pane (stable ResizeObserver)
   useEffect(() => {
     if (!isOpen || !recipe) return;
     const el = ingredientsScrollRef.current;
@@ -486,7 +715,7 @@ export default function RecipeModal({
     };
 
     const raf = requestAnimationFrame(updateFade);
-    const animTimer = setTimeout(updateFade, 230);
+    const animTimer = window.setTimeout(updateFade, 240);
     el.addEventListener("scroll", updateFade, { passive: true });
     window.addEventListener("resize", updateFade);
     let ro: ResizeObserver | null = null;
@@ -497,69 +726,62 @@ export default function RecipeModal({
 
     return () => {
       cancelAnimationFrame(raf);
-      clearTimeout(animTimer);
+      window.clearTimeout(animTimer);
       el.removeEventListener("scroll", updateFade);
       window.removeEventListener("resize", updateFade);
       if (ro) ro.disconnect();
     };
-  }, [isOpen, recipe, parsedIngredients.isGrouped, collapsedIngredientGroups]);
+  }, [isOpen, activeRecipeKey]);
 
-  // Trap Tab focus inside dialog and close on Escape when no higher overlay is open
-  useEffect(() => {
-    if (!isOpen || isCookingModeOpen || isSuspended) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        onClose();
-        return;
-      }
-      if (e.key === "Tab" && overlayRef.current) {
-        const focusables = (
-          Array.from(
-            overlayRef.current.querySelectorAll(
-              'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-            )
-          ) as HTMLElement[]
-        ).filter((el) => el.offsetParent !== null);
-        if (focusables.length === 0) return;
-        const first = focusables[0];
-        const last = focusables[focusables.length - 1];
-        const active = document.activeElement as HTMLElement | null;
-        if (e.shiftKey) {
-          if (!active || active === first || !overlayRef.current.contains(active)) {
-            e.preventDefault();
-            last.focus();
-          }
-        } else if (!active || active === last || !overlayRef.current.contains(active)) {
-          e.preventDefault();
-          first.focus();
-        }
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isOpen, isCookingModeOpen, isSuspended, onClose]);
-
-  const scaleRatio = servings / (recipe?.servings || 1);
+  const baseServings = recipe?.servings || 1;
+  const scaleRatio = servings / baseServings;
   const defaultUnitSystem = useMemo(
     () => getRecipeDefaultUnitSystem(recipe),
     [recipe]
   );
 
-  const formatAmount = (amount: number) => {
-    if (!amount) return "";
-    const scaled = amount * scaleRatio;
-    return parseFloat(scaled.toFixed(2)).toString();
+  const formatAmount = useCallback(
+    (amount: number) => {
+      if (!amount) return "";
+      const scaled = amount * scaleRatio;
+      return parseFloat(scaled.toFixed(2)).toString();
+    },
+    [scaleRatio]
+  );
+
+  const formatIngredientQty = useCallback(
+    (ing: Ingredient) =>
+      formatIngredientMeasurement(ing, unitSystem, scaleRatio, defaultUnitSystem),
+    [unitSystem, scaleRatio, defaultUnitSystem]
+  );
+
+  const formatCleanIngredientName = useCallback(
+    (displayName: string, ing: Ingredient) =>
+      formatIngredientName(getCleanIngredientDisplayName(ing, displayName)),
+    []
+  );
+
+  const handleDecreaseServings = () => {
+    setServings((s) => {
+      if (s <= 0.5) return 0.5;
+      if (s <= 1) return 0.5;
+      if (!Number.isInteger(s)) return Math.floor(s);
+      return s - 1;
+    });
   };
 
-  const formatIngredientQty = (ing: Ingredient) =>
-    formatIngredientMeasurement(ing, unitSystem, scaleRatio, defaultUnitSystem);
-
-  const formatCleanIngredientName = (displayName: string, ing: Ingredient) =>
-    formatIngredientName(getCleanIngredientDisplayName(ing, displayName));
+  const handleIncreaseServings = () => {
+    setServings((s) => {
+      if (s < 1) return 1;
+      if (!Number.isInteger(s)) return Math.ceil(s);
+      return Math.min(999, s + 1);
+    });
+  };
 
   const handlePlanMeal = async () => {
     if (!plannerDate || !recipe) return;
     setIsPlanning(true);
+    setPlanError(null);
     try {
       await onAddToCalendar({
         date: plannerDate,
@@ -569,12 +791,17 @@ export default function RecipeModal({
         servings: servings,
       });
       setPlannedSuccess(true);
-      setTimeout(() => {
+      if (plannedTimerRef.current !== null) {
+        window.clearTimeout(plannedTimerRef.current);
+      }
+      plannedTimerRef.current = window.setTimeout(() => {
         setPlannedSuccess(false);
         setShowPlannerBar(false);
+        plannedTimerRef.current = null;
       }, 1800);
-    } catch (err) {
+    } catch (err: any) {
       console.error("Error adding to meal plan:", err);
+      setPlanError(err?.message || "Could not add to meal plan. Please try again.");
     } finally {
       setIsPlanning(false);
     }
@@ -582,6 +809,7 @@ export default function RecipeModal({
 
   const handleDeleteClick = async () => {
     if (!recipe || !recipe.id) return;
+    setDeleteError(null);
     if (!showDeleteConfirm) {
       setShowDeleteConfirm(true);
       return;
@@ -589,18 +817,25 @@ export default function RecipeModal({
     setIsDeleting(true);
     try {
       await onDelete(recipe.id);
-    } catch (err) {
+      setShowDeleteConfirm(false);
+    } catch (err: any) {
       console.error("Error deleting recipe:", err);
+      setDeleteError(err?.message || "Could not delete recipe. Please try again.");
     } finally {
       setIsDeleting(false);
-      setShowDeleteConfirm(false);
     }
   };
+
+  const hasOverflowActions = Boolean(shareUrl || isAdmin);
+  const hasProgressToReset =
+    completedSteps.size > 0 ||
+    checkedIngredientCount > 0 ||
+    Math.abs(servings - (recipe?.servings || 4)) > 0.01;
 
   return (
     <AnimatePresence>
       {isOpen && recipe && (
-        <motion.div
+        <m.div
           ref={overlayRef}
           key="recipe-modal-overlay"
           role="dialog"
@@ -612,11 +847,11 @@ export default function RecipeModal({
           exit={{ opacity: 0 }}
           transition={{ duration: 0.2 }}
           id="recipe-modal-overlay"
-          className="fixed inset-0 h-dvh z-50 flex flex-col bg-background overflow-hidden pt-safe print:bg-white outline-none"
+          className="fixed inset-0 h-dvh z-50 flex flex-col bg-background overflow-hidden pt-safe print:static print:inset-auto print:h-auto print:overflow-visible print:bg-white outline-none"
         >
-          {/* Cook Well Sticky Top Breadcrumb Bar with Apple iOS Large Title Collapse */}
+          {/* Sticky Top Breadcrumb Bar (compact mobile header with ⋯ overflow to prevent 320px/375px clipping) */}
           <header
-            className={`sticky top-0 z-20 flex h-16 shrink-0 items-center justify-between gap-2 sm:gap-3 border-b px-3 sm:px-4 md:px-6 backdrop-blur-md transition-colors duration-300 print:hidden ${
+            className={`sticky top-0 z-20 flex h-16 shrink-0 items-center justify-between gap-2 sm:gap-3 border-b px-safe-3 sm:px-safe-4 md:px-safe-6 backdrop-blur-md transition-colors duration-300 print:hidden ${
               showStickyTitle
                 ? "border-border/80 bg-background/92 shadow-[0_1px_0_rgba(0,0,0,0.03)]"
                 : "border-border/40 bg-background/85"
@@ -631,11 +866,11 @@ export default function RecipeModal({
               <button
                 type="button"
                 onClick={onClose}
-                className="shrink-0 py-2 -my-2 text-muted-foreground hover:text-foreground transition-colors cursor-pointer font-medium"
+                className="shrink-0 min-h-11 lg:min-h-0 flex items-center text-muted-foreground hover:text-foreground transition-colors cursor-pointer font-medium focus-visible:outline-2 focus-visible:outline-ring rounded"
               >
                 Recipes
               </button>
-              <motion.span
+              <m.span
                 initial={false}
                 animate={{
                   opacity: showStickyTitle ? 1 : 0,
@@ -651,7 +886,7 @@ export default function RecipeModal({
               >
                 <ChevronRight className="w-3.5 h-3.5 shrink-0 text-muted-foreground/60" />
                 <span className="truncate font-medium text-foreground">{recipe.title}</span>
-              </motion.span>
+              </m.span>
             </nav>
 
             {showDeleteConfirm && (
@@ -661,24 +896,19 @@ export default function RecipeModal({
             )}
 
             <div className="flex shrink-0 items-center gap-1.5 sm:gap-2 ml-auto">
+              {/* Desktop Share button */}
               {shareUrl && (
-                <motion.button
+                <m.button
                   type="button"
                   whileTap={prefersReducedMotion ? undefined : { scale: 0.93 }}
                   onClick={handleShareRecipe}
-                  className={`${
-                    showDeleteConfirm ? "hidden sm:inline-flex" : "inline-flex"
-                  } items-center justify-center gap-1.5 h-9 w-9 sm:w-auto sm:px-3.5 rounded-full border text-xs sm:text-sm font-medium transition-colors duration-200 cursor-pointer ${
-                    linkCopied
-                      ? "border-foreground bg-secondary text-foreground"
-                      : "border-border bg-background text-foreground hover:bg-secondary"
-                  }`}
+                  className="hidden sm:inline-flex items-center justify-center gap-1.5 min-h-11 lg:min-h-0 lg:h-9 [@media(pointer:coarse)]:min-h-11 px-3.5 rounded-full border text-xs sm:text-sm font-medium transition-colors duration-200 cursor-pointer border-border bg-background text-foreground hover:bg-secondary"
                   title={linkCopied ? "Link copied" : "Share or copy recipe link"}
                   aria-label={linkCopied ? "Recipe link copied" : "Share recipe link"}
                 >
                   <AnimatePresence mode="wait" initial={false}>
                     {linkCopied ? (
-                      <motion.span
+                      <m.span
                         key="copied-icon"
                         initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.65 }}
                         animate={{ opacity: 1, scale: 1 }}
@@ -687,9 +917,9 @@ export default function RecipeModal({
                         className="inline-flex items-center justify-center"
                       >
                         <Check className="w-3.5 h-3.5 text-primary-dark dark:text-primary" strokeWidth={2.75} />
-                      </motion.span>
+                      </m.span>
                     ) : (
-                      <motion.span
+                      <m.span
                         key="share-icon"
                         initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.75 }}
                         animate={{ opacity: 1, scale: 1 }}
@@ -698,23 +928,24 @@ export default function RecipeModal({
                         className="inline-flex items-center justify-center"
                       >
                         <Share2 className="w-3.5 h-3.5" />
-                      </motion.span>
+                      </m.span>
                     )}
                   </AnimatePresence>
-                  <span className="hidden sm:inline">{linkCopied ? "Copied" : "Share"}</span>
-                </motion.button>
+                  <span>{linkCopied ? "Copied" : "Share"}</span>
+                </m.button>
               )}
 
+              {/* Bookmark / Save button (always accessible on mobile & desktop) */}
               {onBookmark && (
-                <motion.button
+                <m.button
                   type="button"
                   whileTap={prefersReducedMotion ? undefined : { scale: 0.93 }}
                   onClick={(e) => onBookmark(recipe, e.currentTarget)}
-                  aria-haspopup="menu"
+                  aria-haspopup="dialog"
                   aria-expanded={isBookmarkMenuOpen}
                   className={`${
                     showDeleteConfirm ? "hidden sm:inline-flex" : "inline-flex"
-                  } items-center justify-center gap-1.5 h-9 w-9 sm:w-auto sm:px-3.5 rounded-full border text-xs sm:text-sm font-medium transition-colors duration-200 cursor-pointer ${
+                  } items-center justify-center gap-1.5 min-w-11 min-h-11 lg:min-w-0 lg:min-h-0 lg:h-9 [@media(pointer:coarse)]:min-h-11 sm:w-auto sm:px-3.5 rounded-full border text-xs sm:text-sm font-medium transition-colors duration-200 cursor-pointer ${
                     isBookmarked || isBookmarkMenuOpen
                       ? "border-foreground bg-secondary text-foreground"
                       : "border-border bg-background text-foreground hover:bg-secondary"
@@ -722,7 +953,7 @@ export default function RecipeModal({
                   title={isBookmarked ? "Saved in collection" : "Save to collection"}
                   aria-label={isBookmarked ? "Saved in collection" : "Save to collection"}
                 >
-                  <motion.span
+                  <m.span
                     initial={false}
                     animate={
                       prefersReducedMotion
@@ -735,48 +966,135 @@ export default function RecipeModal({
                     <Bookmark
                       className={`w-3.5 h-3.5 ${isBookmarked ? "fill-primary text-primary-dark dark:text-primary" : ""}`}
                     />
-                  </motion.span>
+                  </m.span>
                   <span className="hidden sm:inline">{isBookmarked ? "Saved" : "Save"}</span>
-                </motion.button>
+                </m.button>
               )}
 
+              {/* Let's Cook CTA (mobile/tablet always; desktop once scrolled past hero) */}
               <button
                 type="button"
                 onClick={() => setIsCookingModeOpen(true)}
                 className={`${
-                  showDeleteConfirm ? "hidden sm:inline-flex lg:hidden" : "inline-flex lg:hidden"
-                } items-center gap-1.5 h-9 px-2.5 sm:px-4 rounded-full bg-foreground text-background hover:opacity-85 text-xs sm:text-sm font-medium transition-all cursor-pointer active:scale-[0.98]`}
+                  showDeleteConfirm
+                    ? "hidden sm:inline-flex"
+                    : showStickyTitle
+                    ? "inline-flex"
+                    : "inline-flex lg:hidden"
+                } items-center gap-1.5 min-h-11 lg:min-h-0 lg:h-9 [@media(pointer:coarse)]:min-h-11 px-3 sm:px-4 rounded-full bg-foreground text-background hover:opacity-85 text-xs sm:text-sm font-medium transition-all cursor-pointer active:scale-[0.98]`}
               >
                 <Play className="w-3.5 h-3.5 fill-current text-primary" />
                 <span className="sm:hidden">Cook</span>
                 <span className="hidden sm:inline">Let&apos;s Cook</span>
               </button>
 
+              {/* Mobile Secondary Actions Overflow (⋯) to prevent 320px/375px header overflow */}
+              {hasOverflowActions && !showDeleteConfirm && (
+                <div ref={overflowMenuRef} className="relative sm:hidden">
+                  <button
+                    type="button"
+                    aria-haspopup="menu"
+                    aria-expanded={showHeaderOverflow}
+                    onClick={() => setShowHeaderOverflow((v) => !v)}
+                    className={`inline-flex items-center justify-center min-w-11 min-h-11 rounded-full border transition-colors cursor-pointer ${
+                      showHeaderOverflow
+                        ? "border-foreground bg-secondary text-foreground"
+                        : "border-border text-muted-foreground hover:text-foreground hover:bg-secondary"
+                    }`}
+                    aria-label="More recipe actions"
+                    title="More actions"
+                  >
+                    <MoreHorizontal className="w-4 h-4" />
+                  </button>
+
+                  {showHeaderOverflow && (
+                    <div
+                      role="menu"
+                      aria-label="More recipe actions"
+                      className="absolute right-0 mt-2 w-48 rounded-2xl border border-border bg-card shadow-xl py-1.5 z-30"
+                    >
+                      {shareUrl && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setShowHeaderOverflow(false);
+                            void handleShareRecipe();
+                          }}
+                          className="w-full min-h-11 px-3.5 flex items-center gap-2.5 text-sm font-medium text-foreground hover:bg-secondary/70 cursor-pointer text-left"
+                        >
+                          {linkCopied ? (
+                            <Check className="w-4 h-4 text-primary-dark dark:text-primary" />
+                          ) : (
+                            <Share2 className="w-4 h-4 text-muted-foreground" />
+                          )}
+                          <span>{linkCopied ? "Link Copied" : "Share Link"}</span>
+                        </button>
+                      )}
+                      {isAdmin && (
+                        <>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setShowHeaderOverflow(false);
+                              setShowPlannerBar((v) => !v);
+                            }}
+                            className="w-full min-h-11 px-3.5 flex items-center gap-2.5 text-sm font-medium text-foreground hover:bg-secondary/70 cursor-pointer text-left"
+                          >
+                            <Calendar className="w-4 h-4 text-muted-foreground" />
+                            <span>Add to Meal Plan</span>
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setShowHeaderOverflow(false);
+                              onEdit(recipe);
+                            }}
+                            className="w-full min-h-11 px-3.5 flex items-center gap-2.5 text-sm font-medium text-foreground hover:bg-secondary/70 cursor-pointer text-left"
+                          >
+                            <Edit2 className="w-4 h-4 text-muted-foreground" />
+                            <span>Edit Recipe</span>
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setShowHeaderOverflow(false);
+                              setShowDeleteConfirm(true);
+                            }}
+                            className="w-full min-h-11 px-3.5 flex items-center gap-2.5 text-sm font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer text-left"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                            <span>Delete Recipe</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Desktop Admin Controls + Mobile Confirm Delete controls */}
               {isAdmin && (
                 <>
                   <button
                     type="button"
                     onClick={() => setShowPlannerBar((v) => !v)}
-                    className={`${
-                      showDeleteConfirm ? "hidden sm:inline-flex" : "inline-flex"
-                    } items-center justify-center gap-1.5 h-9 w-9 sm:w-auto sm:px-3.5 rounded-full border text-xs sm:text-sm font-medium transition-colors cursor-pointer ${
-                      showPlannerBar
-                        ? "border-foreground bg-secondary text-foreground"
-                        : "border-border bg-background text-foreground hover:bg-secondary"
-                    }`}
+                    className="hidden sm:inline-flex items-center justify-center gap-1.5 min-h-11 lg:min-h-0 lg:h-9 [@media(pointer:coarse)]:min-h-11 px-3.5 rounded-full border text-xs sm:text-sm font-medium transition-colors cursor-pointer border-border bg-background text-foreground hover:bg-secondary"
                     title="Add to Meal Plan"
                     aria-label="Add to Meal Plan"
+                    aria-expanded={showPlannerBar}
                   >
                     <Calendar className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">Plan</span>
+                    <span>Plan</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => onEdit(recipe)}
-                    className={`${
-                      showDeleteConfirm ? "hidden sm:inline-flex" : "inline-flex"
-                    } items-center justify-center w-9 h-9 rounded-full border border-border text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer`}
+                    className="hidden sm:inline-flex items-center justify-center min-w-11 min-h-11 lg:min-w-0 lg:min-h-0 lg:w-9 lg:h-9 [@media(pointer:coarse)]:min-w-11 [@media(pointer:coarse)]:min-h-11 rounded-full border border-border text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer"
                     title="Edit recipe"
                     aria-label="Edit recipe"
                   >
@@ -786,9 +1104,12 @@ export default function RecipeModal({
                   {showDeleteConfirm && (
                     <button
                       type="button"
-                      onClick={() => setShowDeleteConfirm(false)}
+                      onClick={() => {
+                        setShowDeleteConfirm(false);
+                        setDeleteError(null);
+                      }}
                       disabled={isDeleting}
-                      className="inline-flex items-center justify-center h-9 px-3 rounded-full border border-border text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer"
+                      className="inline-flex items-center justify-center min-h-11 lg:min-h-0 lg:h-9 [@media(pointer:coarse)]:min-h-11 px-3 rounded-full border border-border text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer"
                     >
                       Cancel
                     </button>
@@ -798,10 +1119,12 @@ export default function RecipeModal({
                     type="button"
                     onClick={handleDeleteClick}
                     disabled={isDeleting}
-                    className={`inline-flex items-center justify-center h-9 rounded-full border transition-colors cursor-pointer ${
+                    className={`${
+                      showDeleteConfirm ? "inline-flex" : "hidden sm:inline-flex"
+                    } items-center justify-center min-h-11 lg:min-h-0 lg:h-9 [@media(pointer:coarse)]:min-h-11 rounded-full border transition-colors cursor-pointer ${
                       showDeleteConfirm
                         ? "px-3 border-red-300 dark:border-red-900 bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-400 text-xs font-medium gap-1.5"
-                        : "w-9 border-border text-muted-foreground hover:text-red-600 dark:hover:text-red-400 hover:bg-secondary"
+                        : "min-w-11 lg:min-w-0 lg:w-9 border-border text-muted-foreground hover:text-red-600 dark:hover:text-red-400 hover:bg-secondary"
                     }`}
                     title="Delete recipe"
                     aria-label={showDeleteConfirm ? "Confirm delete recipe" : "Delete recipe"}
@@ -815,7 +1138,7 @@ export default function RecipeModal({
               <button
                 type="button"
                 onClick={onClose}
-                className="inline-flex items-center justify-center w-9 h-9 rounded-full border border-border text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer"
+                className="inline-flex items-center justify-center min-w-11 min-h-11 lg:min-w-0 lg:min-h-0 lg:w-9 lg:h-9 [@media(pointer:coarse)]:min-w-11 [@media(pointer:coarse)]:min-h-11 rounded-full border border-border text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
                 aria-label="Close recipe"
               >
                 <X className="w-4 h-4" />
@@ -823,84 +1146,121 @@ export default function RecipeModal({
             </div>
           </header>
 
-          {/* Collapsible Inline Meal Plan Bar */}
-          <AnimatePresence>
-            {showPlannerBar && isAdmin && (
-              <motion.div
-                initial={{ height: 0, opacity: 0 }}
-                animate={{ height: "auto", opacity: 1 }}
-                exit={{ height: 0, opacity: 0 }}
-                transition={{ duration: 0.2 }}
-                className="overflow-hidden border-b border-border bg-secondary/50 print:hidden shrink-0"
+          {/* Delete Error Banner */}
+          {deleteError && (
+            <div
+              role="alert"
+              className="px-4 py-2.5 bg-red-50 dark:bg-red-950/40 border-b border-red-200 dark:border-red-900/50 text-red-700 dark:text-red-300 text-xs flex items-center justify-between gap-2 shrink-0 print:hidden"
+            >
+              <span>{deleteError}</span>
+              <button
+                type="button"
+                onClick={() => setDeleteError(null)}
+                className="p-1 hover:opacity-75 cursor-pointer"
+                aria-label="Dismiss error"
               >
-                <div className="max-w-5xl mx-auto px-4 md:px-8 py-3 flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
-                    <Calendar className="w-3.5 h-3.5 text-foreground" />
-                    <span>Schedule to Meal Planner ({servings} servings)</span>
-                  </div>
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
 
-                  <div className="flex flex-wrap items-center gap-2">
-                    <input
-                      type="date"
-                      aria-label="Meal plan date"
-                      value={plannerDate}
-                      onChange={(e) => setPlannerDate(e.target.value)}
-                      className="h-10 sm:h-9 px-3 text-base sm:text-xs font-medium border border-border bg-background text-foreground rounded-full focus:outline-none focus:ring-2 focus:ring-ring/20"
-                    />
-                    <select
-                      aria-label="Meal type"
-                      value={plannerMeal}
-                      onChange={(e) => setPlannerMeal(e.target.value as any)}
-                      className="h-10 sm:h-9 px-3 text-base sm:text-xs font-medium border border-border bg-background text-foreground rounded-full focus:outline-none focus:ring-2 focus:ring-ring/20"
-                    >
-                      <option value="Breakfast">Breakfast</option>
-                      <option value="Lunch">Lunch</option>
-                      <option value="Dinner">Dinner</option>
-                      <option value="Snack">Snack</option>
-                    </select>
-                    <button
-                      type="button"
-                      onClick={handlePlanMeal}
-                      disabled={isPlanning || !plannerDate}
-                      className="h-10 sm:h-9 px-4 rounded-full bg-foreground text-background text-xs font-medium hover:opacity-85 transition-opacity disabled:opacity-50 cursor-pointer"
-                    >
-                      {plannedSuccess ? "Added!" : isPlanning ? "Adding..." : "Add to Plan"}
-                    </button>
+          {/* Collapsible Inline Meal Plan Bar (CSS grid-template-rows) */}
+          {isAdmin && (
+            <div
+              inert={!showPlannerBar}
+              className={`grid transition-[grid-template-rows,opacity] duration-200 ease-out print:hidden shrink-0 ${
+                showPlannerBar
+                  ? "grid-rows-[1fr] opacity-100 border-b border-border bg-secondary/50"
+                  : "grid-rows-[0fr] opacity-0"
+              }`}
+            >
+              <div className="overflow-hidden">
+                <div className="max-w-5xl mx-auto px-safe-4 md:px-safe-8 py-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
+                      <Calendar className="w-3.5 h-3.5 text-foreground" />
+                      <span>
+                        Schedule to Meal Planner ({formatServingsDisplay(servings)}{" "}
+                        {servings === 1 ? "serving" : "servings"})
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="date"
+                        aria-label="Meal plan date"
+                        value={plannerDate}
+                        onChange={(e) => {
+                          setPlannerDate(e.target.value);
+                          if (planError) setPlanError(null);
+                        }}
+                        className="min-h-11 lg:min-h-0 lg:h-9 [@media(pointer:coarse)]:min-h-11 px-3 text-base [@media(hover:hover)_and_(pointer:fine)]:text-xs font-medium border border-border bg-background text-foreground rounded-full focus:outline-none focus:ring-2 focus:ring-ring/20"
+                      />
+                      <select
+                        aria-label="Meal type"
+                        value={plannerMeal}
+                        onChange={(e) => setPlannerMeal(e.target.value as any)}
+                        className="min-h-11 lg:min-h-0 lg:h-9 [@media(pointer:coarse)]:min-h-11 px-3 text-base [@media(hover:hover)_and_(pointer:fine)]:text-xs font-medium border border-border bg-background text-foreground rounded-full focus:outline-none focus:ring-2 focus:ring-ring/20"
+                      >
+                        <option value="Breakfast">Breakfast</option>
+                        <option value="Lunch">Lunch</option>
+                        <option value="Dinner">Dinner</option>
+                        <option value="Snack">Snack</option>
+                      </select>
+                      <button
+                        type="button"
+                        onClick={handlePlanMeal}
+                        disabled={isPlanning || !plannerDate}
+                        className="min-h-11 lg:min-h-0 lg:h-9 [@media(pointer:coarse)]:min-h-11 px-4 rounded-full bg-foreground text-background text-xs font-medium hover:opacity-85 transition-opacity disabled:opacity-50 cursor-pointer"
+                      >
+                        {plannedSuccess ? "Added!" : isPlanning ? "Adding..." : "Add to Plan"}
+                      </button>
+                    </div>
                   </div>
+                  {planError && (
+                    <p role="alert" className="text-xs text-red-700 dark:text-red-400">
+                      {planError}
+                    </p>
+                  )}
                 </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
+              </div>
+            </div>
+          )}
 
           {/* Scrollable Editorial Body */}
-          <div ref={bodyRef} className="flex-1 min-h-0 overflow-y-auto overscroll-contain print:overflow-visible">
-            <motion.div
+          <div
+            ref={bodyRef}
+            className="flex-1 min-h-0 overflow-y-auto overscroll-contain print:overflow-visible print:h-auto"
+          >
+            <m.div
               id="recipe-modal-card"
               initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 14, scale: 0.985 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               transition={prefersReducedMotion ? REDUCED_MOTION_TRANSITION : APPLE_FLUID_SPRING}
-              className="max-w-5xl mx-auto px-4 sm:px-6 md:px-8 pt-8 pb-[max(2.5rem,env(safe-area-inset-bottom,0px))] md:py-12 space-y-10 md:space-y-14"
+              className="max-w-5xl mx-auto px-safe-4 sm:px-safe-6 md:px-safe-8 pt-8 pb-[max(2.5rem,env(safe-area-inset-bottom,0px))] md:pt-12 md:pb-[max(3rem,env(safe-area-inset-bottom,0px))] space-y-10 md:space-y-14"
             >
               {/* Hero Split */}
               <section className="grid grid-cols-1 md:grid-cols-12 gap-8 md:gap-10 items-start">
                 <div className="md:col-span-5">
                   <div className="aspect-[4/3] md:aspect-[4/5] w-full rounded-2xl overflow-hidden bg-muted border border-border/60">
-                    <motion.div
+                    <m.div
                       style={prefersReducedMotion ? undefined : { y: heroParallaxY }}
-                      className="w-full h-full will-change-transform"
+                      className="w-full h-full"
                     >
                       {recipe.imageUrl && !heroImgFailed ? (
                         <img
                           src={recipe.imageUrl}
                           alt={recipe.title}
                           referrerPolicy="no-referrer"
+                          fetchPriority="high"
+                          decoding="async"
                           onError={() => setHeroImgFailed(true)}
-                          className="w-full h-full object-cover scale-[1.04]"
+                          className="w-full h-full object-cover"
                         />
                       ) : (
                         <RecipeIcon recipe={recipe} variant="cover" className="w-full h-full" />
                       )}
-                    </motion.div>
+                    </m.div>
                   </div>
                 </div>
 
@@ -954,7 +1314,8 @@ export default function RecipeModal({
                           Yield
                         </p>
                         <p className="mt-1 text-sm sm:text-base font-semibold text-foreground tabular-nums">
-                          {servings} {servings === 1 ? "serving" : "servings"}
+                          {formatServingsDisplay(servings)}{" "}
+                          {servings === 1 ? "serving" : "servings"}
                         </p>
                       </div>
                       <div>
@@ -962,14 +1323,14 @@ export default function RecipeModal({
                           Ingredients
                         </p>
                         <p className="mt-1 text-sm sm:text-base font-semibold text-foreground tabular-nums">
-                          {recipe.ingredients.length} items
+                          {checkableIngredientCount} items
                         </p>
                       </div>
                     </div>
 
                     {recipe.nutrition && (
                       <div className="py-4 print:hidden">
-                        <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-muted-foreground mb-2.5">
+                        <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-foreground mb-2.5">
                           Nutrition · Per Serving
                         </p>
                         <div className="grid grid-cols-4 gap-3">
@@ -1003,21 +1364,43 @@ export default function RecipeModal({
                   </div>
 
                   {/* Primary Action Row */}
-                  <div className="flex flex-wrap items-center gap-3 print:hidden">
+                  <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 print:hidden">
                     <button
                       type="button"
                       onClick={() => setIsCookingModeOpen(true)}
-                      className="inline-flex items-center gap-2 h-11 px-6 rounded-full bg-foreground text-background hover:opacity-85 text-sm font-medium transition-all cursor-pointer active:scale-[0.98]"
+                      className="inline-flex items-center gap-2 min-h-11 px-6 rounded-full bg-foreground text-background hover:opacity-85 text-sm font-medium transition-all cursor-pointer active:scale-[0.98]"
                     >
                       <Play className="w-4 h-4 fill-current text-primary" />
                       <span>Start Cooking Mode</span>
                     </button>
+
+                    {wakeLockSupported && (
+                      <button
+                        type="button"
+                        aria-pressed={keepAwake || hasRunningRecipeTimer}
+                        onClick={() => setKeepAwake((v) => !v)}
+                        className={`inline-flex items-center gap-1.5 min-h-11 px-4 rounded-full border text-sm font-medium transition-colors cursor-pointer ${
+                          keepAwake || hasRunningRecipeTimer
+                            ? "border-primary/50 bg-primary/15 text-foreground"
+                            : "border-border text-muted-foreground hover:text-foreground hover:bg-secondary"
+                        }`}
+                        title={
+                          wakeLockStatus === "denied"
+                            ? "Screen wake lock blocked (check Battery Saver / Low Power Mode)"
+                            : "Keep screen awake while prepping"
+                        }
+                      >
+                        <Sun className="w-3.5 h-3.5 text-primary-dark dark:text-primary" />
+                        <span>{keepAwake || hasRunningRecipeTimer ? "Screen Awake" : "Keep Awake"}</span>
+                      </button>
+                    )}
+
                     {recipe.sourceUrl && /^https?:\/\//i.test(recipe.sourceUrl) && (
                       <a
                         href={recipe.sourceUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 h-11 px-4 rounded-full border border-border text-sm font-medium text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors"
+                        className="inline-flex items-center gap-1.5 min-h-11 px-4 rounded-full border border-border text-sm font-medium text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors"
                       >
                         <span>Original Source</span>
                         <ExternalLink className="w-3.5 h-3.5" />
@@ -1027,114 +1410,153 @@ export default function RecipeModal({
                 </div>
               </section>
 
-              {/* Core Two-Column Layout: Fixed/Sticky Ingredients + Instructions */}
+              {/* Core Two-Column Layout: Sticky Ingredients + Instructions */}
               <section className="grid grid-cols-1 md:grid-cols-12 gap-10 md:gap-12 pt-2 border-t border-border">
                 {/* Left Column: Dedicated Ingredients + Scaler */}
-                <div className="md:col-span-5 lg:col-span-4 md:sticky md:top-0 self-start flex flex-col md:max-h-[calc(100dvh-7rem)] print:static print:max-h-none space-y-5 pt-6 md:pt-8 md:pb-4">
-                  <div className="flex items-center justify-between gap-2 shrink-0">
+                <div className="md:col-span-5 lg:col-span-4 md:sticky md:top-0 self-start flex flex-col md:max-h-[calc(100dvh-7rem)] print:static print:max-h-none space-y-4 pt-6 md:pt-8 md:pb-4">
+                  {/* flex-wrap prevents overflow collision into Method column on tablet/desktop */}
+                  <div className="flex flex-wrap items-center justify-between gap-2.5 shrink-0">
                     <h2 className="font-serif text-2xl font-semibold tracking-tight text-foreground">
+                      {/* Interactive toggle ONLY on mobile; plain heading on desktop */}
                       <button
                         type="button"
-                        onClick={() => {
-                          if (window.innerWidth < 768) {
-                            setIsIngredientsCollapsed(!isIngredientsCollapsed);
-                          }
-                        }}
-                        className="flex items-center gap-2 text-left md:cursor-default cursor-pointer"
+                        aria-expanded={!isIngredientsCollapsed}
+                        onClick={() => setIsIngredientsCollapsed((v) => !v)}
+                        className="flex md:hidden items-center gap-2 min-h-11 text-left cursor-pointer"
                       >
                         <span>Ingredients</span>
                         <ChevronDown
-                          className={`w-4 h-4 text-muted-foreground md:hidden transition-transform duration-200 ${
+                          className={`w-4 h-4 text-muted-foreground transition-transform duration-200 ${
                             isIngredientsCollapsed ? "" : "rotate-180"
                           }`}
                         />
                       </button>
+                      <span className="hidden md:inline">Ingredients</span>
                     </h2>
 
-                    {/* Compact Cook Well Servings Stepper Pill */}
+                    {/* Compact Servings Stepper Pill (supports 0.5x up to 999) */}
                     <div className="inline-flex items-center gap-1 rounded-full border border-border bg-secondary/60 p-1 print:hidden">
-                      <motion.button
+                      <m.button
                         type="button"
                         whileTap={prefersReducedMotion ? undefined : { scale: 0.88 }}
-                        onClick={() => servings > 1 && setServings((s) => s - 1)}
-                        disabled={servings <= 1}
-                        className="w-9 h-9 sm:w-8 sm:h-8 rounded-full flex items-center justify-center text-foreground hover:bg-background disabled:opacity-30 transition-colors cursor-pointer"
+                        onClick={handleDecreaseServings}
+                        disabled={servings <= 0.5}
+                        className="min-w-11 min-h-11 lg:min-w-0 lg:min-h-0 lg:w-8 lg:h-8 [@media(pointer:coarse)]:min-w-11 [@media(pointer:coarse)]:min-h-11 rounded-full flex items-center justify-center text-foreground hover:bg-background disabled:opacity-30 transition-colors cursor-pointer"
                         aria-label="Decrease servings"
                       >
                         <Minus className="w-3.5 h-3.5" />
-                      </motion.button>
+                      </m.button>
                       <span
                         className="px-2 text-xs font-semibold tabular-nums text-foreground whitespace-nowrap inline-flex items-center gap-1"
                         aria-live="polite"
                       >
                         <RollingNumber
-                          value={servings}
+                          value={formatServingsDisplay(servings)}
                           reducedMotion={prefersReducedMotion}
                           className="text-xs font-semibold tabular-nums"
                         />
                         <span>{servings === 1 ? "serving" : "servings"}</span>
                       </span>
-                      <motion.button
+                      <m.button
                         type="button"
                         whileTap={prefersReducedMotion ? undefined : { scale: 0.88 }}
-                        onClick={() => setServings((s) => s + 1)}
-                        className="w-9 h-9 sm:w-8 sm:h-8 rounded-full flex items-center justify-center text-foreground hover:bg-background transition-colors cursor-pointer"
+                        onClick={handleIncreaseServings}
+                        disabled={servings >= 999}
+                        className="min-w-11 min-h-11 lg:min-w-0 lg:min-h-0 lg:w-8 lg:h-8 [@media(pointer:coarse)]:min-w-11 [@media(pointer:coarse)]:min-h-11 rounded-full flex items-center justify-center text-foreground hover:bg-background disabled:opacity-30 transition-colors cursor-pointer"
                         aria-label="Increase servings"
                       >
                         <Plus className="w-3.5 h-3.5" />
-                      </motion.button>
+                      </m.button>
                     </div>
                   </div>
 
-                  {!isIngredientsCollapsed && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 shrink-0 -mt-1.5 print:hidden">
-                      <UnitSystemToggle
-                        value={unitSystem}
-                        onChange={setUnitSystem}
-                        defaultSystem={defaultUnitSystem}
-                      />
-                      {parsedIngredients.isGrouped ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (
-                              collapsedIngredientGroups.size ===
-                              parsedIngredients.groups.length
-                            ) {
-                              setCollapsedIngredientGroups(new Set());
-                            } else {
-                              setCollapsedIngredientGroups(
-                                new Set(parsedIngredients.groups.map((g) => g.id))
-                              );
-                            }
-                          }}
-                          className="py-1 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                  {/* Quick 0.5x / 1x / 2x Multipliers + Unit Toggle */}
+                  {(!isIngredientsCollapsed || !isMobileViewport) && (
+                    <div className="space-y-2.5 shrink-0 print:hidden">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <UnitSystemToggle
+                          value={unitSystem}
+                          onChange={setUnitSystem}
+                          defaultSystem={defaultUnitSystem}
+                        />
+                        <div
+                          className="inline-flex items-center gap-1"
+                          role="group"
+                          aria-label="Quick recipe scale"
                         >
-                          {collapsedIngredientGroups.size ===
-                          parsedIngredients.groups.length
-                            ? "Expand all"
-                            : "Collapse all"}
-                        </button>
-                      ) : (
-                        <span className="text-[11px] font-mono tabular-nums text-muted-foreground">
-                          {completedIngredients.size} / {recipe.ingredients.length} checked
+                          {SCALE_MULTIPLIERS.map((mult) => {
+                            const target = Math.max(0.5, parseFloat((baseServings * mult).toFixed(2)));
+                            const active = Math.abs(servings - target) < 0.01;
+                            return (
+                              <button
+                                key={mult}
+                                type="button"
+                                aria-pressed={active}
+                                onClick={() => setServings(target)}
+                                className={`min-h-11 min-w-11 lg:min-h-0 lg:min-w-0 lg:h-7 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 px-2.5 rounded-full text-xs font-mono font-medium transition-colors cursor-pointer ${
+                                  active
+                                    ? "bg-foreground text-background"
+                                    : "bg-secondary/70 text-muted-foreground hover:text-foreground border border-border/70"
+                                }`}
+                              >
+                                {mult === 0.5 ? "½×" : `${mult}×`}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="font-mono tabular-nums text-muted-foreground">
+                          {parsedIngredients.isGrouped
+                            ? `${parsedIngredients.groups.length} sections · ${checkedIngredientCount} / ${checkableIngredientCount} checked`
+                            : `${checkedIngredientCount} / ${checkableIngredientCount} checked`}
                         </span>
-                      )}
+
+                        <div className="flex items-center gap-2">
+                          {parsedIngredients.isGrouped && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (
+                                  collapsedIngredientGroups.size ===
+                                  parsedIngredients.groups.length
+                                ) {
+                                  setCollapsedIngredientGroups(new Set());
+                                } else {
+                                  setCollapsedIngredientGroups(
+                                    new Set(parsedIngredients.groups.map((g) => g.id))
+                                  );
+                                }
+                              }}
+                              className="min-h-9 lg:min-h-0 py-1 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                            >
+                              {collapsedIngredientGroups.size ===
+                              parsedIngredients.groups.length
+                                ? "Expand all"
+                                : "Collapse all"}
+                            </button>
+                          )}
+                          {hasProgressToReset && (
+                            <button
+                              type="button"
+                              onClick={handleResetProgress}
+                              className="min-h-9 lg:min-h-0 py-1 inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                              title="Reset checked items and servings"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              <span>Reset</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
                     </div>
                   )}
 
                   {isIngredientsCollapsed && (
                     <p className="text-xs text-muted-foreground md:hidden -mt-2">
-                      {recipe.ingredients.length} ingredients · {completedIngredients.size} checked
+                      {checkableIngredientCount} ingredients · {checkedIngredientCount} checked
                     </p>
-                  )}
-
-                  {parsedIngredients.isGrouped && !isIngredientsCollapsed && (
-                    <div className="flex items-center justify-between gap-2 text-xs shrink-0 -mt-2">
-                      <span className="font-mono tabular-nums text-muted-foreground">
-                        {parsedIngredients.groups.length} sections · {completedIngredients.size} checked
-                      </span>
-                    </div>
                   )}
 
                   <div className="relative md:flex-1 md:min-h-0 flex flex-col">
@@ -1146,75 +1568,69 @@ export default function RecipeModal({
                       }`}
                     />
 
+                    {/* CSS grid-template-rows collapse on mobile + inert so collapsed rows are not Tab-focusable */}
                     <div
-                      ref={ingredientsScrollRef}
-                      className={`transition-all duration-300 overflow-hidden md:flex-1 md:min-h-0 md:overflow-y-auto cookbook-scroll md:pr-2 print:overflow-visible print:max-h-none ${
+                      inert={isIngredientsCollapsed && isMobileViewport}
+                      className={`grid transition-[grid-template-rows,opacity] duration-200 ease-out md:flex md:flex-col md:flex-1 md:min-h-0 print:!grid-rows-[1fr] print:!opacity-100 print:block ${
                         isIngredientsCollapsed
-                          ? "max-h-0 opacity-0 md:max-h-none md:opacity-100"
-                          : "max-h-[4000px] opacity-100 md:max-h-none"
-                      } ${ingScrollFade.bottom ? "md:pb-7" : ""}`}
+                          ? "grid-rows-[0fr] opacity-0 md:opacity-100"
+                          : "grid-rows-[1fr] opacity-100"
+                      }`}
                     >
-                      {(() => {
-                        const renderIngredientRow = (
-                          ing: Recipe["ingredients"][number],
-                          originalIdx: number,
-                          displayName: string
-                        ) => {
-                          const isCompleted = completedIngredients.has(originalIdx);
-                          const qtyText = formatIngredientQty(ing);
-                          return (
-                            <li key={originalIdx}>
-                              <button
-                                type="button"
-                                aria-pressed={isCompleted}
-                                onClick={() => toggleIngredientComplete(originalIdx)}
-                                className="w-full flex items-start justify-between gap-3 py-3 text-left cursor-pointer select-none group hover:bg-secondary/40 active:scale-[0.995] px-2 rounded-lg transition-all duration-150 focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-[-2px]"
-                              >
-                                <span className="flex items-start gap-3 min-w-0 flex-1">
-                                  <AnimatedCheckCircle checked={isCompleted} />
-                                  <span
-                                    className={`text-[15px] sm:text-sm leading-snug break-words transition-all duration-300 ${
-                                      isCompleted
-                                        ? "line-through text-muted-foreground opacity-70"
-                                        : "text-foreground opacity-100"
-                                    }`}
+                      <div
+                        ref={ingredientsScrollRef}
+                        className={`relative overflow-hidden md:flex-1 md:min-h-0 md:overflow-y-auto cookbook-scroll md:pr-2 print:overflow-visible print:max-h-none ${
+                          ingScrollFade.bottom ? "md:pb-7" : ""
+                        }`}
+                      >
+                        {!parsedIngredients.isGrouped ? (
+                          <ul className="divide-y divide-border/70 border-y border-border/70">
+                            {recipe.ingredients.map((ing, idx) => {
+                              const isCompleted = completedIngredients.has(idx);
+                              const qtyText = formatIngredientQty(ing);
+                              return (
+                                <li key={idx}>
+                                  <button
+                                    type="button"
+                                    aria-pressed={isCompleted}
+                                    onClick={() => toggleIngredientComplete(idx)}
+                                    className="w-full min-h-11 lg:min-h-0 flex items-start justify-between gap-3 py-3 text-left cursor-pointer select-none group hover:bg-secondary/40 active:scale-[0.995] px-2 rounded-lg transition-all duration-150 focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-[-2px]"
                                   >
-                                    {formatCleanIngredientName(displayName, ing)}
-                                  </span>
-                                </span>
-                                {qtyText && (
-                                  <motion.span
-                                    key={qtyText}
-                                    initial={prefersReducedMotion ? false : { opacity: 0.45, y: -3 }}
-                                    animate={{ opacity: isCompleted ? 0.55 : 1, y: 0 }}
-                                    transition={
-                                      prefersReducedMotion
-                                        ? REDUCED_MOTION_TRANSITION
-                                        : { duration: 0.22, ease: APPLE_EASE }
-                                    }
-                                    className={`font-mono text-sm leading-snug mt-[1px] font-medium tabular-nums text-right whitespace-nowrap shrink-0 transition-colors duration-200 ${
-                                      isCompleted ? "text-muted-foreground" : "text-foreground/85"
-                                    }`}
-                                  >
-                                    {qtyText}
-                                  </motion.span>
-                                )}
-                              </button>
-                            </li>
-                          );
-                        };
-
-                        if (!parsedIngredients.isGrouped) {
-                          return (
-                            <ul className="divide-y divide-border/70 border-y border-border/70">
-                              {recipe.ingredients.map((ing, idx) =>
-                                renderIngredientRow(ing, idx, ing.name)
-                              )}
-                            </ul>
-                          );
-                        }
-
-                        return (
+                                    <span className="flex items-start gap-3 min-w-0 flex-1">
+                                      <AnimatedCheckCircle checked={isCompleted} />
+                                      <span
+                                        className={`text-[15px] sm:text-sm leading-snug break-words transition-all duration-300 ${
+                                          isCompleted
+                                            ? "line-through text-muted-foreground opacity-70"
+                                            : "text-foreground opacity-100"
+                                        }`}
+                                      >
+                                        {formatCleanIngredientName(ing.name, ing)}
+                                      </span>
+                                    </span>
+                                    {qtyText && (
+                                      <m.span
+                                        key={qtyText}
+                                        initial={prefersReducedMotion ? false : { opacity: 0.45, y: -3 }}
+                                        animate={{ opacity: isCompleted ? 0.55 : 1, y: 0 }}
+                                        transition={
+                                          prefersReducedMotion
+                                            ? REDUCED_MOTION_TRANSITION
+                                            : { duration: 0.22, ease: APPLE_EASE }
+                                        }
+                                        className={`font-mono text-sm leading-snug mt-[1px] font-medium tabular-nums text-right whitespace-nowrap shrink-0 transition-colors duration-200 ${
+                                          isCompleted ? "text-muted-foreground" : "text-foreground/85"
+                                        }`}
+                                      >
+                                        {qtyText}
+                                      </m.span>
+                                    )}
+                                  </button>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        ) : (
                           <IngredientGroupCards
                             groups={parsedIngredients.groups}
                             completedIngredients={completedIngredients}
@@ -1225,8 +1641,8 @@ export default function RecipeModal({
                             formatIngredientQty={formatIngredientQty}
                             formatDisplayName={formatCleanIngredientName}
                           />
-                        );
-                      })()}
+                        )}
+                      </div>
                     </div>
 
                     {/* Bottom overflow fade cue (desktop only, when more ingredients exist below) */}
@@ -1236,7 +1652,7 @@ export default function RecipeModal({
                         ingScrollFade.bottom ? "opacity-100" : "opacity-0"
                       }`}
                     >
-                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border border-border/80 bg-card/90 text-[10px] font-medium text-muted-foreground shadow-xs">
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border border-border/80 bg-card/90 text-[11px] font-medium text-muted-foreground shadow-xs">
                         <span>More ingredients</span>
                         <ChevronDown className="w-3 h-3" />
                       </span>
@@ -1263,7 +1679,7 @@ export default function RecipeModal({
                               );
                             }
                           }}
-                          className="text-xs font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer print:hidden"
+                          className="min-h-9 lg:min-h-0 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer print:hidden"
                         >
                           {collapsedChapters.size === parsedMethod.chapters.length
                             ? "Expand all"
@@ -1281,7 +1697,7 @@ export default function RecipeModal({
                       analysis={scheduleAnalysis}
                       schedule={computedSchedule}
                       isExpanded={isScheduleExpanded}
-                      onToggleExpanded={() => setIsScheduleExpanded((v) => !v)}
+                      onToggleExpanded={handleToggleScheduleExpanded}
                       timeValue={targetTimeValue}
                       dayOffset={targetDayOffset}
                       onChangeTarget={handleChangeScheduleTarget}
@@ -1314,22 +1730,23 @@ export default function RecipeModal({
                                     step={block.item.step}
                                     idx={block.item.idx}
                                     stepNumber={block.item.displayNumber}
+                                    globalStepNumber={block.item.idx + 1}
+                                    unitSystem={unitSystem}
                                     inCard={inCard}
                                     isCompleted={completedSteps.has(block.item.idx)}
                                     isParallel={false}
                                     scheduledTiming={getScheduledTiming(block.item.idx)}
-                                    onToggleComplete={() => toggleStepComplete(block.item.idx)}
+                                    onToggleStep={toggleStepComplete}
                                   />
                                 </div>
                               );
                             }
 
-                            const gridCols =
-                              block.items.length === 2 ? "sm:grid-cols-2" : "sm:grid-cols-3";
+                            /* Never crush parallel cards into 3 cols or narrow 2 cols on tablet/landscape */
                             return (
                               <div
                                 key={`parallel-${bIdx}`}
-                                className={`py-4 grid grid-cols-1 ${gridCols} gap-3 ${
+                                className={`py-4 grid grid-cols-1 xl:grid-cols-2 gap-3 ${
                                   inCard ? "px-2" : ""
                                 }`}
                               >
@@ -1342,11 +1759,13 @@ export default function RecipeModal({
                                     step={s.step}
                                     idx={s.idx}
                                     stepNumber={s.displayNumber}
+                                    globalStepNumber={s.idx + 1}
+                                    unitSystem={unitSystem}
                                     inCard={inCard}
                                     isCompleted={completedSteps.has(s.idx)}
                                     isParallel={true}
                                     scheduledTiming={getScheduledTiming(s.idx)}
-                                    onToggleComplete={() => toggleStepComplete(s.idx)}
+                                    onToggleStep={toggleStepComplete}
                                   />
                                 ))}
                               </div>
@@ -1355,19 +1774,10 @@ export default function RecipeModal({
                         </div>
                       );
 
-                      // Single-component recipe: keep clean flat list with zero extra chrome
                       if (!parsedMethod.isMultiComponent) {
-                        const flatBlocks = buildInstructionBlocks(
-                          recipe.instructions.map((step, idx) => ({
-                            step,
-                            idx,
-                            displayNumber: idx + 1,
-                          }))
-                        );
-                        return renderBlocks(flatBlocks, false);
+                        return renderBlocks(flatInstructionBlocks, false);
                       }
 
-                      // Multi-component recipe: Option 3 Collapsible Chapters
                       return (
                         <div className="space-y-3.5">
                           {parsedMethod.chapters.map((chapter) => {
@@ -1377,13 +1787,8 @@ export default function RecipeModal({
                             const isChapterDone =
                               chapter.steps.length > 0 && doneInChapter === chapter.steps.length;
                             const isCollapsed = collapsedChapters.has(chapter.id);
-                            const chapterBlocks = buildInstructionBlocks(
-                              chapter.steps.map((s, localIdx) => ({
-                                step: s.text,
-                                idx: s.originalIdx,
-                                displayNumber: localIdx + 1,
-                              }))
-                            );
+                            const chapterBlocks = chapterBlocksById.get(chapter.id) ?? [];
+                            const chapterPanelId = `chapter-panel-${chapter.id}`;
 
                             return (
                               <section
@@ -1397,8 +1802,9 @@ export default function RecipeModal({
                                 <button
                                   type="button"
                                   aria-expanded={!isCollapsed}
+                                  aria-controls={chapterPanelId}
                                   onClick={() => toggleChapterCollapsed(chapter.id, chapter.title)}
-                                  className="w-full px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-2 sm:gap-3 text-left hover:bg-secondary/50 transition-colors cursor-pointer"
+                                  className="w-full min-h-11 px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-2 sm:gap-3 text-left hover:bg-secondary/50 transition-colors cursor-pointer"
                                 >
                                   <span className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 min-w-0">
                                     <span className="text-[11px] font-mono font-semibold uppercase tracking-[0.12em] text-primary-dark dark:text-primary shrink-0">
@@ -1459,22 +1865,22 @@ export default function RecipeModal({
                                   </span>
                                 </button>
 
-                                <AnimatePresence initial={false}>
-                                  {!isCollapsed && (
-                                    <motion.div
-                                      key={`${chapter.id}-body`}
-                                      initial={{ height: 0, opacity: 0 }}
-                                      animate={{ height: "auto", opacity: 1 }}
-                                      exit={{ height: 0, opacity: 0 }}
-                                      transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-                                      className="overflow-hidden border-t border-border/70 print:!h-auto print:!opacity-100"
-                                    >
-                                      <div className="px-2 sm:px-3 py-1">
-                                        {renderBlocks(chapterBlocks, true)}
-                                      </div>
-                                    </motion.div>
-                                  )}
-                                </AnimatePresence>
+                                {/* CSS grid-template-rows keeps collapsed chapters printable while inert on screen */}
+                                <div
+                                  id={chapterPanelId}
+                                  inert={isCollapsed}
+                                  className={`grid transition-[grid-template-rows,opacity] duration-200 ease-out print:!grid-rows-[1fr] print:!opacity-100 print:block ${
+                                    isCollapsed
+                                      ? "grid-rows-[0fr] opacity-0"
+                                      : "grid-rows-[1fr] opacity-100 border-t border-border/70"
+                                  }`}
+                                >
+                                  <div className="overflow-hidden print:overflow-visible">
+                                    <div className="px-2 sm:px-3 py-1">
+                                      {renderBlocks(chapterBlocks, true)}
+                                    </div>
+                                  </div>
+                                </div>
                               </section>
                             );
                           })}
@@ -1484,31 +1890,27 @@ export default function RecipeModal({
                   </div>
 
                   {/* Notes & Technique Callout */}
-                  {(() => {
-                    const displayNotes = parseDisplayNotes(recipe.notes, recipe.sourceUrl);
-                    if (displayNotes.length === 0) return null;
-                    return (
-                      <div className="mt-8 rounded-2xl border border-border bg-secondary/50 p-5 sm:p-6 space-y-3">
-                        <div className="flex items-center gap-2">
-                          <Utensils className="w-4 h-4 text-primary-dark" />
-                          <h3 className="text-sm font-semibold text-foreground">
-                            Notes &amp; Technique
-                          </h3>
-                        </div>
-                        <ul className="space-y-2 text-sm text-muted-foreground leading-relaxed">
-                          {displayNotes.map((cleanNote, idx) => (
-                            <li key={idx} className="flex items-start gap-2.5">
-                              <span className="mt-2 w-1.5 h-1.5 rounded-full bg-primary shrink-0" />
-                              <span>{cleanNote}</span>
-                            </li>
-                          ))}
-                        </ul>
+                  {displayNotes.length > 0 && (
+                    <div className="mt-8 rounded-2xl border border-border bg-secondary/50 p-5 sm:p-6 space-y-3">
+                      <div className="flex items-center gap-2">
+                        <Utensils className="w-4 h-4 text-primary-dark dark:text-primary" />
+                        <h3 className="text-sm font-semibold text-foreground">
+                          Notes &amp; Technique
+                        </h3>
                       </div>
-                    );
-                  })()}
+                      <ul className="space-y-2 text-sm text-muted-foreground leading-relaxed">
+                        {displayNotes.map((cleanNote, idx) => (
+                          <li key={idx} className="flex items-start gap-2.5">
+                            <span className="mt-2 w-1.5 h-1.5 rounded-full bg-primary shrink-0" />
+                            <span>{convertStepTemperatures(cleanNote, unitSystem)}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
                 </div>
               </section>
-            </motion.div>
+            </m.div>
           </div>
 
           {/* Step-by-Step Full-Screen "Let's Cook" Mode (lazy-loaded on demand) */}
@@ -1536,13 +1938,16 @@ export default function RecipeModal({
                   schedule={computedSchedule}
                   onToggleStepComplete={toggleStepComplete}
                   onToggleIngredientComplete={toggleIngredientComplete}
+                  onResetProgress={handleResetProgress}
                   onClose={() => setIsCookingModeOpen(false)}
                 />
               </Suspense>
             </ViewErrorBoundary>
           )}
-        </motion.div>
+        </m.div>
       )}
     </AnimatePresence>
   );
-}
+});
+
+export default RecipeModal;
