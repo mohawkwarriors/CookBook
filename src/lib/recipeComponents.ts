@@ -454,3 +454,184 @@ export function parseIngredientGroups(
     groupTitleByIndex,
   };
 }
+
+export interface EditableIngredientSection<T extends Ingredient = Ingredient> {
+  id: string;
+  title: string;
+  items: T[];
+}
+
+export interface EditableInstructionSection {
+  id: string;
+  title: string;
+  steps: string[];
+}
+
+let nextSectionUid = 0;
+
+/**
+ * Generates a unique, stable client-side id for an editable recipe section.
+ */
+export function createRecipeSectionId(prefix = "sec"): string {
+  nextSectionUid += 1;
+  return `${prefix}-${Date.now().toString(36)}-${nextSectionUid}`;
+}
+
+/**
+ * Normalizes a section title so it is clean for both `ingredient.group` and
+ * `parseInstructionChapters`'s `Label: step` prefix format (leading uppercase, no trailing colon).
+ */
+export function formatComponentLabel(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .replace(/:+$/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return "";
+  return capitalizeLeadingChar(cleaned);
+}
+
+/**
+ * Converts a flat ingredient array (with any supported grouping format) into
+ * editable sections. Single-component recipes remain a single untitled section.
+ */
+export function ingredientsToSections<T extends Ingredient>(
+  ingredients: T[],
+  chapterTitles: string[] = [],
+  createBlankItem?: () => T
+): EditableIngredientSection<T>[] {
+  if (!ingredients || ingredients.length === 0) {
+    return [
+      {
+        id: createRecipeSectionId("ing-sec"),
+        title: "",
+        items: createBlankItem ? [createBlankItem()] : [],
+      },
+    ];
+  }
+
+  const parsed = parseIngredientGroups(ingredients, chapterTitles);
+  if (!parsed.isGrouped) {
+    return [
+      {
+        id: createRecipeSectionId("ing-sec"),
+        title: "",
+        items: ingredients.map((item) => ({ ...item })),
+      },
+    ];
+  }
+
+  return parsed.groups.map((group) => ({
+    id: createRecipeSectionId("ing-sec"),
+    title: group.title,
+    items: group.items.map((parsedItem) => ({
+      ...(parsedItem.ingredient as T),
+      name: parsedItem.displayName,
+      group: group.title,
+    })),
+  }));
+}
+
+/**
+ * Flattens editable ingredient sections back into the flat `Ingredient[]` array
+ * stored in Firestore, attaching `group` only when multi-section grouping is active.
+ */
+export function flattenIngredientSections<T extends Ingredient>(
+  sections: EditableIngredientSection<T>[]
+): (T & { group?: string })[] {
+  if (sections.length === 0) return [];
+
+  const isMulti = sections.length >= 2;
+  const singleTitle = !isMulti ? formatComponentLabel(sections[0].title) : "";
+
+  if (!isMulti && !singleTitle) {
+    return sections[0].items.map((item) => {
+      const next = { ...item };
+      delete next.group;
+      return next;
+    });
+  }
+
+  const result: T[] = [];
+  sections.forEach((section, idx) => {
+    const cleanTitle =
+      formatComponentLabel(section.title) ||
+      (idx === 0 ? "Main" : `Part ${idx + 1}`);
+    for (const item of section.items) {
+      result.push({
+        ...item,
+        group: cleanTitle,
+      });
+    }
+  });
+  return result;
+}
+
+/**
+ * Converts flat instruction strings into editable sections/parts.
+ * Single-component recipes remain a single untitled section.
+ */
+export function instructionsToSections(
+  instructions: string[]
+): EditableInstructionSection[] {
+  if (!instructions || instructions.length === 0) {
+    return [
+      {
+        id: createRecipeSectionId("step-sec"),
+        title: "",
+        steps: [""],
+      },
+    ];
+  }
+
+  const parsed = parseInstructionChapters(instructions);
+  if (!parsed.isMultiComponent) {
+    return [
+      {
+        id: createRecipeSectionId("step-sec"),
+        title: "",
+        steps: [...instructions],
+      },
+    ];
+  }
+
+  return parsed.chapters.map((chapter) => ({
+    id: createRecipeSectionId("step-sec"),
+    title: chapter.title,
+    steps: chapter.steps.map((s) => s.text),
+  }));
+}
+
+/**
+ * Flattens editable instruction sections back into flat `string[]` steps,
+ * encoding multi-section titles with the `Title: step` prefix understood by
+ * `parseInstructionChapters`.
+ */
+export function flattenInstructionSections(
+  sections: EditableInstructionSection[]
+): string[] {
+  if (sections.length === 0) return [];
+
+  const isMulti = sections.length >= 2;
+  const singleTitle = !isMulti ? formatComponentLabel(sections[0].title) : "";
+
+  if (!isMulti && !singleTitle) {
+    return sections[0].steps
+      .map((s) => (typeof s === "string" ? s.trim() : ""))
+      .filter(Boolean);
+  }
+
+  const result: string[] = [];
+  sections.forEach((section, idx) => {
+    const cleanTitle =
+      formatComponentLabel(section.title) ||
+      (idx === 0 ? "Main" : `Part ${idx + 1}`);
+    for (const rawStep of section.steps) {
+      const trimmed = typeof rawStep === "string" ? rawStep.trim() : "";
+      if (!trimmed) continue;
+      result.push(`${cleanTitle}: ${trimmed}`);
+    }
+  });
+  return result;
+}
+

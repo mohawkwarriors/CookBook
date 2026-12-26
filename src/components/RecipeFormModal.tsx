@@ -16,6 +16,9 @@ import {
   X,
   RefreshCw,
   Image as ImageIcon,
+  ChevronDown,
+  ChevronUp,
+  FolderInput,
 } from "lucide-react";
 import { Recipe, Ingredient, TopRatedRecipe } from "../types";
 import TopRatedSearch from "./TopRatedSearch";
@@ -24,6 +27,17 @@ import { formatTime, getMealTypeButtonColor } from "../lib/utils";
 import { compressImageFile, searchStandInPhotosDetailed, StandInPhoto } from "../lib/imageSearch";
 import { stripWebsiteSourceNotes } from "../lib/recipeNotes";
 import { lazyWithRetry, ViewErrorBoundary } from "../lib/lazyWithRetry";
+import {
+  EditableIngredientSection,
+  EditableInstructionSection,
+  createRecipeSectionId,
+  flattenIngredientSections,
+  flattenInstructionSections,
+  formatComponentLabel,
+  ingredientsToSections,
+  instructionsToSections,
+  parseInstructionChapters,
+} from "../lib/recipeComponents";
 
 const RecipeBuilderGame = lazyWithRetry(() => import("./RecipeBuilderGame"), "recipe-builder");
 
@@ -107,14 +121,56 @@ function formatAmountInput(amount: number | undefined): string {
   return String(amount);
 }
 
+function createBlankIngredient(): FormIngredient {
+  return { name: "", amount: 1, unit: "", amountText: "1" };
+}
+
 function toFormIngredients(list?: Ingredient[] | null): FormIngredient[] {
   if (!list || list.length === 0) {
-    return [{ name: "", amount: 1, unit: "", amountText: "1" }];
+    return [createBlankIngredient()];
   }
   return list.map((item) => ({
     ...item,
     amountText: formatAmountInput(item.amount),
   }));
+}
+
+function SectionMoveButton({
+  currentSectionId,
+  sections,
+  ariaLabel,
+  onMove,
+}: {
+  currentSectionId: string;
+  sections: Array<{ id: string; title: string }>;
+  ariaLabel: string;
+  onMove: (targetSectionId: string) => void;
+}) {
+  return (
+    <div
+      className="relative w-8 h-8 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors shrink-0"
+      title="Move to another section"
+    >
+      <FolderInput className="w-3.5 h-3.5 pointer-events-none" />
+      <select
+        aria-label={ariaLabel}
+        value={currentSectionId}
+        onChange={(e) => {
+          const targetId = e.target.value;
+          if (targetId && targetId !== currentSectionId) {
+            onMove(targetId);
+          }
+        }}
+        className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+      >
+        {sections.map((sec, idx) => (
+          <option key={sec.id} value={sec.id}>
+            {idx + 1}. {sec.title.trim() || (idx === 0 ? "Main" : `Part ${idx + 1}`)}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
 }
 
 function parseIngredientAmount(amountText: string, fallbackAmount: number): number {
@@ -271,14 +327,53 @@ export default function RecipeFormModal({
     setCookMinutes(mins > 0 ? String(mins) : "");
   };
   const [servings, setServings] = useState<number>(4);
-  const [ingredients, setIngredients] = useState<FormIngredient[]>(() => toFormIngredients());
-  const [instructions, setInstructions] = useState<string[]>([""]);
+  const [ingredientSections, setIngredientSections] = useState<
+    EditableIngredientSection<FormIngredient>[]
+  >(() => ingredientsToSections(toFormIngredients(), [], createBlankIngredient));
+  const [instructionSections, setInstructionSections] = useState<
+    EditableInstructionSection[]
+  >(() => instructionsToSections([""]));
+  const [collapsedIngSections, setCollapsedIngSections] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [collapsedStepSections, setCollapsedStepSections] = useState<Set<string>>(
+    () => new Set()
+  );
   const [imageUrl, setImageUrl] = useState("");
   const [coverPreviewError, setCoverPreviewError] = useState(false);
   const [notes, setNotes] = useState("");
   const [nutrition, setNutrition] = useState<Recipe["nutrition"]>(undefined);
   const [isSaving, setIsSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+
+  const loadSectionsFromRecipe = useCallback(
+    (rawIngredients?: Ingredient[] | null, rawInstructions?: string[] | null) => {
+      const nextInstructions =
+        rawInstructions && rawInstructions.length > 0 ? rawInstructions : [""];
+      const chapterTitles = parseInstructionChapters(nextInstructions).chapters.map(
+        (c) => c.title
+      );
+      const formIngs = toFormIngredients(rawIngredients);
+      setIngredientSections(
+        ingredientsToSections(formIngs, chapterTitles, createBlankIngredient)
+      );
+      setInstructionSections(instructionsToSections(nextInstructions));
+      setCollapsedIngSections(new Set());
+      setCollapsedStepSections(new Set());
+    },
+    []
+  );
+
+  const totalIngredients = ingredientSections.reduce((sum, s) => sum + s.items.length, 0);
+  const totalInstructions = instructionSections.reduce((sum, s) => sum + s.steps.length, 0);
+  const isMultiIng = ingredientSections.length >= 2;
+  const isMultiStep = instructionSections.length >= 2;
+  const canMirrorToMethod =
+    isMultiIng && !isMultiStep && !instructionSections[0]?.title.trim();
+  const canMirrorToIngredients =
+    isMultiStep && !isMultiIng && !ingredientSections[0]?.title.trim();
+  const previewIngredients = ingredientSections.flatMap((s) => s.items);
+  const previewInstructions = instructionSections.flatMap((s) => s.steps);
 
   useEffect(() => {
     setCoverPreviewError(false);
@@ -297,8 +392,20 @@ export default function RecipeFormModal({
   const scrapeAbortRef = useRef<AbortController | null>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
   const pendingFocusTitleRef = useRef(false);
+  const sectionTitleRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const pendingFocusSectionIdRef = useRef<string | null>(null);
   const standInRequestIdRef = useRef(0);
   const loadedRecipeKeyRef = useRef<string | null | undefined>(undefined);
+
+  useEffect(() => {
+    const targetId = pendingFocusSectionIdRef.current;
+    if (!targetId) return;
+    const el = sectionTitleRefs.current[targetId];
+    if (el) {
+      pendingFocusSectionIdRef.current = null;
+      el.focus();
+    }
+  }, [ingredientSections, instructionSections]);
 
   const cancelInFlightScrape = () => {
     if (scrapeAbortRef.current) {
@@ -372,12 +479,7 @@ export default function RecipeFormModal({
       setMealType(normalizeMealType(editingRecipe.mealType));
       setCookingTime(editingRecipe.cookingTime || 30);
       setServings(Math.max(1, Math.round(editingRecipe.servings || 4)));
-      setIngredients(toFormIngredients(editingRecipe.ingredients));
-      setInstructions(
-        editingRecipe.instructions && editingRecipe.instructions.length > 0
-          ? editingRecipe.instructions
-          : [""]
-      );
+      loadSectionsFromRecipe(editingRecipe.ingredients, editingRecipe.instructions);
       setImageUrl(editingRecipe.imageUrl || "");
       setNotes(editingRecipe.notes || "");
       setSourceUrl(sanitizeHttpUrl(editingRecipe.sourceUrl));
@@ -399,8 +501,7 @@ export default function RecipeFormModal({
       setMealType("Main");
       setCookingTime(30);
       setServings(4);
-      setIngredients(toFormIngredients());
-      setInstructions([""]);
+      loadSectionsFromRecipe();
       setImageUrl("");
       setNotes("");
       setUrl("");
@@ -453,12 +554,7 @@ export default function RecipeFormModal({
     setMealType(normalizeMealType(incoming.mealType));
     setCookingTime(incoming.cookingTime || 30);
     setServings(Math.max(1, Math.round(incoming.servings || 4)));
-    setIngredients(toFormIngredients(incoming.ingredients));
-    setInstructions(
-      incoming.instructions && incoming.instructions.length > 0
-        ? incoming.instructions
-        : [""]
-    );
+    loadSectionsFromRecipe(incoming.ingredients, incoming.instructions);
     setNotes(extraNotes ?? stripWebsiteSourceNotes(incoming.notes, incoming.sourceUrl));
     setImageUrl(sanitizeImageOrDataUrl(incoming.imageUrl));
     setSourceUrl(sanitizeHttpUrl(incoming.sourceUrl));
@@ -668,8 +764,7 @@ export default function RecipeFormModal({
       setMealType(normalizeMealType(parsed.mealType));
       setCookingTime(parsed.cookingTime || 30);
       setServings(Math.max(1, Math.round(parsed.servings || 4)));
-      setIngredients(toFormIngredients(parsedIngredients));
-      setInstructions(parsedInstructions.length > 0 ? parsedInstructions : [""]);
+      loadSectionsFromRecipe(parsedIngredients, parsedInstructions);
       const resolvedSourceUrl = sanitizeHttpUrl(parsed.sourceUrl || normalizedInput);
       setNotes(stripWebsiteSourceNotes(parsed.notes, resolvedSourceUrl));
       setImageUrl(sanitizeHttpUrl(parsed.imageUrl));
@@ -717,52 +812,348 @@ export default function RecipeFormModal({
     }
   };
 
-  const handleAddIngredient = () =>
-    setIngredients((prev) => [...prev, { name: "", amount: 1, unit: "", amountText: "1" }]);
-  const handleRemoveIngredient = (index: number) =>
-    setIngredients((prev) => prev.filter((_, i) => i !== index));
+  const handleAddIngredient = (sectionId: string) => {
+    setCollapsedIngSections((prev) => {
+      if (!prev.has(sectionId)) return prev;
+      const next = new Set(prev);
+      next.delete(sectionId);
+      return next;
+    });
+    setIngredientSections((prev) =>
+      prev.map((section) =>
+        section.id === sectionId
+          ? { ...section, items: [...section.items, createBlankIngredient()] }
+          : section
+      )
+    );
+  };
+
+  const handleRemoveIngredient = (sectionId: string, itemIndex: number) => {
+    setIngredientSections((prev) => {
+      const total = prev.reduce((sum, s) => sum + s.items.length, 0);
+      if (total <= 1) return prev;
+      return prev.map((section) =>
+        section.id === sectionId
+          ? { ...section, items: section.items.filter((_, i) => i !== itemIndex) }
+          : section
+      );
+    });
+  };
+
   const handleIngredientChange = (
-    index: number,
+    sectionId: string,
+    itemIndex: number,
     field: keyof FormIngredient,
     value: string | number
   ) => {
-    setIngredients((prev) => {
+    setIngredientSections((prev) =>
+      prev.map((section) => {
+        if (section.id !== sectionId) return section;
+        const nextItems = [...section.items];
+        const base = { ...nextItems[itemIndex] };
+        // If the user edits an ingredient's name, amount, or unit, drop cached conversions so they recompute cleanly
+        if (field === "name" || field === "amountText" || field === "amount" || field === "unit") {
+          delete base.gramAmount;
+          delete base.gramSource;
+          delete base.volumeAmount;
+          delete base.volumeUnit;
+          delete base.volumeSource;
+        }
+        if (field === "amountText") {
+          const raw = String(value);
+          const parsed = parseIngredientAmount(raw, 0);
+          nextItems[itemIndex] = { ...base, amountText: raw, amount: parsed };
+        } else {
+          nextItems[itemIndex] = { ...base, [field]: value };
+        }
+        return { ...section, items: nextItems };
+      })
+    );
+  };
+
+  const handleAddIngredientSection = () => {
+    const newId = createRecipeSectionId("ing-sec");
+    pendingFocusSectionIdRef.current = newId;
+    setIngredientSections((prev) => [
+      ...prev,
+      { id: newId, title: "", items: [createBlankIngredient()] },
+    ]);
+  };
+
+  const handleIngredientSectionTitleChange = (sectionId: string, value: string) => {
+    setIngredientSections((prev) =>
+      prev.map((section) =>
+        section.id === sectionId ? { ...section, title: value } : section
+      )
+    );
+  };
+
+  const handleMoveIngredientSection = (sectionId: string, direction: -1 | 1) => {
+    setIngredientSections((prev) => {
+      const idx = prev.findIndex((s) => s.id === sectionId);
+      const targetIdx = idx + direction;
+      if (idx < 0 || targetIdx < 0 || targetIdx >= prev.length) return prev;
       const next = [...prev];
-      const base = { ...next[index] };
-      // If the user edits an ingredient's name, amount, or unit, drop cached conversions so they recompute cleanly
-      if (field === "name" || field === "amountText" || field === "amount" || field === "unit") {
-        delete base.gramAmount;
-        delete base.gramSource;
-        delete base.volumeAmount;
-        delete base.volumeUnit;
-        delete base.volumeSource;
-      }
-      if (field === "amountText") {
-        const raw = String(value);
-        const parsed = parseIngredientAmount(raw, 0);
-        next[index] = { ...base, amountText: raw, amount: parsed };
-      } else {
-        next[index] = { ...base, [field]: value };
-      }
+      const [moved] = next.splice(idx, 1);
+      next.splice(targetIdx, 0, moved);
       return next;
     });
   };
 
-  const handleAddInstruction = () => setInstructions((prev) => [...prev, ""]);
-  const handleRemoveInstruction = (index: number) => setInstructions((prev) => prev.filter((_, i) => i !== index));
-  const handleInstructionChange = (index: number, value: string) => {
-    setInstructions((prev) => {
-      const next = [...prev];
-      next[index] = value;
+  const handleRemoveIngredientSection = (sectionId: string) => {
+    setIngredientSections((prev) => {
+      if (prev.length <= 1) return prev;
+      const idx = prev.findIndex((s) => s.id === sectionId);
+      if (idx < 0) return prev;
+      const removing = prev[idx];
+      const meaningfulItems = removing.items.filter((i) => i.name.trim() !== "");
+      const remaining = prev.filter((s) => s.id !== sectionId);
+      const targetIdx = idx > 0 ? idx - 1 : 0;
+      const merged = remaining.map((section, rIdx) => {
+        if (rIdx !== targetIdx || meaningfulItems.length === 0) return section;
+        const baseItems =
+          section.items.length === 1 && section.items[0].name.trim() === ""
+            ? []
+            : section.items;
+        return { ...section, items: [...baseItems, ...meaningfulItems] };
+      });
+      if (merged.length === 1) {
+        return [
+          {
+            ...merged[0],
+            title: "",
+            items: merged[0].items.length > 0 ? merged[0].items : [createBlankIngredient()],
+          },
+        ];
+      }
+      return merged;
+    });
+    setCollapsedIngSections((prev) => {
+      if (!prev.has(sectionId)) return prev;
+      const next = new Set(prev);
+      next.delete(sectionId);
       return next;
     });
+  };
+
+  const handleMoveIngredientToSection = (
+    fromSectionId: string,
+    itemIndex: number,
+    toSectionId: string
+  ) => {
+    if (fromSectionId === toSectionId) return;
+    setIngredientSections((prev) => {
+      const fromSection = prev.find((s) => s.id === fromSectionId);
+      const movingItem = fromSection?.items[itemIndex];
+      if (!movingItem) return prev;
+      return prev.map((section) => {
+        if (section.id === fromSectionId) {
+          return { ...section, items: section.items.filter((_, i) => i !== itemIndex) };
+        }
+        if (section.id === toSectionId) {
+          const baseItems =
+            section.items.length === 1 && section.items[0].name.trim() === ""
+              ? []
+              : section.items;
+          return { ...section, items: [...baseItems, movingItem] };
+        }
+        return section;
+      });
+    });
+    setCollapsedIngSections((prev) => {
+      if (!prev.has(toSectionId)) return prev;
+      const next = new Set(prev);
+      next.delete(toSectionId);
+      return next;
+    });
+  };
+
+  const toggleIngSectionCollapsed = (sectionId: string) => {
+    setCollapsedIngSections((prev) => {
+      const next = new Set(prev);
+      if (next.has(sectionId)) next.delete(sectionId);
+      else next.add(sectionId);
+      return next;
+    });
+  };
+
+  const handleAddInstruction = (sectionId: string) => {
+    setCollapsedStepSections((prev) => {
+      if (!prev.has(sectionId)) return prev;
+      const next = new Set(prev);
+      next.delete(sectionId);
+      return next;
+    });
+    setInstructionSections((prev) =>
+      prev.map((section) =>
+        section.id === sectionId
+          ? { ...section, steps: [...section.steps, ""] }
+          : section
+      )
+    );
+  };
+
+  const handleRemoveInstruction = (sectionId: string, stepIndex: number) => {
+    setInstructionSections((prev) => {
+      const total = prev.reduce((sum, s) => sum + s.steps.length, 0);
+      if (total <= 1) return prev;
+      return prev.map((section) =>
+        section.id === sectionId
+          ? { ...section, steps: section.steps.filter((_, i) => i !== stepIndex) }
+          : section
+      );
+    });
+  };
+
+  const handleInstructionChange = (sectionId: string, stepIndex: number, value: string) => {
+    setInstructionSections((prev) =>
+      prev.map((section) => {
+        if (section.id !== sectionId) return section;
+        const nextSteps = [...section.steps];
+        nextSteps[stepIndex] = value;
+        return { ...section, steps: nextSteps };
+      })
+    );
+  };
+
+  const handleAddInstructionSection = () => {
+    const newId = createRecipeSectionId("step-sec");
+    pendingFocusSectionIdRef.current = newId;
+    setInstructionSections((prev) => [
+      ...prev,
+      { id: newId, title: "", steps: [""] },
+    ]);
+  };
+
+  const handleInstructionSectionTitleChange = (sectionId: string, value: string) => {
+    setInstructionSections((prev) =>
+      prev.map((section) =>
+        section.id === sectionId ? { ...section, title: value } : section
+      )
+    );
+  };
+
+  const handleMoveInstructionSection = (sectionId: string, direction: -1 | 1) => {
+    setInstructionSections((prev) => {
+      const idx = prev.findIndex((s) => s.id === sectionId);
+      const targetIdx = idx + direction;
+      if (idx < 0 || targetIdx < 0 || targetIdx >= prev.length) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(idx, 1);
+      next.splice(targetIdx, 0, moved);
+      return next;
+    });
+  };
+
+  const handleRemoveInstructionSection = (sectionId: string) => {
+    setInstructionSections((prev) => {
+      if (prev.length <= 1) return prev;
+      const idx = prev.findIndex((s) => s.id === sectionId);
+      if (idx < 0) return prev;
+      const removing = prev[idx];
+      const meaningfulSteps = removing.steps.filter((s) => s.trim() !== "");
+      const remaining = prev.filter((s) => s.id !== sectionId);
+      const targetIdx = idx > 0 ? idx - 1 : 0;
+      const merged = remaining.map((section, rIdx) => {
+        if (rIdx !== targetIdx || meaningfulSteps.length === 0) return section;
+        const baseSteps =
+          section.steps.length === 1 && section.steps[0].trim() === ""
+            ? []
+            : section.steps;
+        return { ...section, steps: [...baseSteps, ...meaningfulSteps] };
+      });
+      if (merged.length === 1) {
+        return [
+          {
+            ...merged[0],
+            title: "",
+            steps: merged[0].steps.length > 0 ? merged[0].steps : [""],
+          },
+        ];
+      }
+      return merged;
+    });
+    setCollapsedStepSections((prev) => {
+      if (!prev.has(sectionId)) return prev;
+      const next = new Set(prev);
+      next.delete(sectionId);
+      return next;
+    });
+  };
+
+  const handleMoveInstructionToSection = (
+    fromSectionId: string,
+    stepIndex: number,
+    toSectionId: string
+  ) => {
+    if (fromSectionId === toSectionId) return;
+    setInstructionSections((prev) => {
+      const fromSection = prev.find((s) => s.id === fromSectionId);
+      const movingStep = fromSection?.steps[stepIndex];
+      if (movingStep === undefined) return prev;
+      return prev.map((section) => {
+        if (section.id === fromSectionId) {
+          return { ...section, steps: section.steps.filter((_, i) => i !== stepIndex) };
+        }
+        if (section.id === toSectionId) {
+          const baseSteps =
+            section.steps.length === 1 && section.steps[0].trim() === ""
+              ? []
+              : section.steps;
+          return { ...section, steps: [...baseSteps, movingStep] };
+        }
+        return section;
+      });
+    });
+    setCollapsedStepSections((prev) => {
+      if (!prev.has(toSectionId)) return prev;
+      const next = new Set(prev);
+      next.delete(toSectionId);
+      return next;
+    });
+  };
+
+  const toggleStepSectionCollapsed = (sectionId: string) => {
+    setCollapsedStepSections((prev) => {
+      const next = new Set(prev);
+      if (next.has(sectionId)) next.delete(sectionId);
+      else next.add(sectionId);
+      return next;
+    });
+  };
+
+  const handleMirrorSectionsToMethod = () => {
+    const existingSteps = instructionSections.flatMap((s) => s.steps);
+    const nextSections = ingredientSections.map((sec, idx) => ({
+      id: createRecipeSectionId("step-sec"),
+      title: formatComponentLabel(sec.title) || (idx === 0 ? "Main" : `Part ${idx + 1}`),
+      steps: idx === 0 ? (existingSteps.length > 0 ? existingSteps : [""]) : [""],
+    }));
+    setInstructionSections(nextSections);
+    setCollapsedStepSections(new Set());
+  };
+
+  const handleMirrorSectionsToIngredients = () => {
+    const existingItems = ingredientSections.flatMap((s) => s.items);
+    const nextSections = instructionSections.map((sec, idx) => ({
+      id: createRecipeSectionId("ing-sec"),
+      title: formatComponentLabel(sec.title) || (idx === 0 ? "Main" : `Part ${idx + 1}`),
+      items:
+        idx === 0
+          ? existingItems.length > 0
+            ? existingItems
+            : [createBlankIngredient()]
+          : [createBlankIngredient()],
+    }));
+    setIngredientSections(nextSections);
+    setCollapsedIngSections(new Set());
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim()) return;
 
-    const filteredIngredients = ingredients
+    const filteredIngredients = flattenIngredientSections<FormIngredient>(ingredientSections)
       .filter((i) => i.name && i.name.trim() !== "")
       .map((i) => ({
         name: i.name.trim(),
@@ -787,9 +1178,7 @@ export default function RecipeFormModal({
           : {}),
       }));
 
-    const filteredInstructions = instructions
-      .filter((i) => i && i.trim() !== "")
-      .map((i) => i.trim());
+    const filteredInstructions = flattenInstructionSections(instructionSections);
 
     setFormError(null);
     if (cookingTime <= 0) {
@@ -1321,8 +1710,8 @@ export default function RecipeFormModal({
                           mealType: (mealType && mealType !== "All" ? mealType : "Main") as any,
                           cookingTime,
                           servings,
-                          ingredients,
-                          instructions,
+                          ingredients: previewIngredients,
+                          instructions: previewInstructions,
                         }}
                         variant="cover"
                         className="w-full h-full"
@@ -1576,133 +1965,548 @@ export default function RecipeFormModal({
 
             {/* Ingredients */}
             <div className="space-y-3 pt-4 border-t border-border">
-              <div className="flex items-center justify-between">
-                <span className="text-sm font-semibold text-foreground">
-                  Ingredients ({ingredients.length})
-                </span>
-                <button
-                  id="add-ingredient-btn"
-                  type="button"
-                  onClick={handleAddIngredient}
-                  className="text-xs font-medium text-foreground hover:opacity-75 flex items-center gap-1 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Add Item</span>
-                </button>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="text-sm font-semibold text-foreground">
+                    Ingredients ({totalIngredients})
+                  </span>
+                  {isMultiIng && (
+                    <span className="text-[11px] font-mono tabular-nums text-muted-foreground">
+                      · {ingredientSections.length} sections
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-3">
+                  {isMultiIng && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (collapsedIngSections.size === ingredientSections.length) {
+                          setCollapsedIngSections(new Set());
+                        } else {
+                          setCollapsedIngSections(
+                            new Set(ingredientSections.map((s) => s.id))
+                          );
+                        }
+                      }}
+                      className="text-xs font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                    >
+                      {collapsedIngSections.size === ingredientSections.length
+                        ? "Expand all"
+                        : "Collapse all"}
+                    </button>
+                  )}
+                  <button
+                    id="add-ingredient-section-btn"
+                    type="button"
+                    onClick={handleAddIngredientSection}
+                    className="text-xs font-medium text-foreground hover:opacity-75 flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add Section</span>
+                  </button>
+                </div>
               </div>
 
-              <div className="space-y-2">
-                {ingredients.map((ingredient, index) => (
-                  <div key={index} className="flex flex-col sm:flex-row gap-2 sm:items-center">
-                    <input
-                      type="text"
-                      aria-label={`Ingredient ${index + 1} name`}
-                      placeholder="Ingredient name (e.g. Chicken thighs)"
-                      required
-                      value={ingredient.name}
-                      onChange={(e) => handleIngredientChange(index, "name", e.target.value)}
-                      className="w-full sm:flex-1 h-11 sm:h-10 px-3.5 bg-card text-foreground border border-border rounded-xl text-base sm:text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring"
-                    />
-                    <div className="flex gap-2 items-center">
-                      <input
-                        type="text"
-                        inputMode="decimal"
-                        aria-label={`Ingredient ${index + 1} quantity`}
-                        placeholder="Qty"
-                        value={ingredient.amountText}
-                        onChange={(e) => {
-                          const raw = e.target.value;
-                          if (/^[0-9./\s]*$/.test(raw)) {
-                            handleIngredientChange(index, "amountText", raw);
+              {canMirrorToIngredients && (
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl border border-dashed border-border bg-secondary/35 text-xs">
+                  <span className="text-muted-foreground">
+                    Break ingredients into your Method parts (
+                    {instructionSections
+                      .map((s, idx) => s.title.trim() || (idx === 0 ? "Main" : `Part ${idx + 1}`))
+                      .join(", ")}
+                    )?
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleMirrorSectionsToIngredients}
+                    className="font-medium text-foreground hover:underline cursor-pointer shrink-0"
+                  >
+                    Match Method sections
+                  </button>
+                </div>
+              )}
+
+              {!isMultiIng ? (
+                <>
+                  <div className="space-y-2">
+                    {ingredientSections[0]?.items.map((ingredient, index) => (
+                      <div key={index} className="flex flex-col sm:flex-row gap-2 sm:items-center">
+                        <input
+                          type="text"
+                          aria-label={`Ingredient ${index + 1} name`}
+                          placeholder="Ingredient name (e.g. Chicken thighs)"
+                          value={ingredient.name}
+                          onChange={(e) =>
+                            handleIngredientChange(ingredientSections[0].id, index, "name", e.target.value)
                           }
-                        }}
-                        className="w-20 h-11 sm:h-10 px-2.5 bg-card text-foreground border border-border rounded-xl text-base sm:text-sm text-center tabular-nums placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring"
-                      />
-                      <input
-                        type="text"
-                        aria-label={`Ingredient ${index + 1} unit`}
-                        placeholder="Unit"
-                        value={ingredient.unit}
-                        onChange={(e) => handleIngredientChange(index, "unit", e.target.value)}
-                        className="flex-1 min-w-0 sm:w-28 h-11 sm:h-10 px-3 bg-card text-foreground border border-border rounded-xl text-base sm:text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveIngredient(index)}
-                        disabled={ingredients.length <= 1}
-                        className="w-9 h-9 rounded-full flex items-center justify-center text-muted-foreground hover:text-red-500 hover:bg-secondary disabled:opacity-20 cursor-pointer shrink-0"
-                        aria-label={`Remove ingredient ${index + 1}`}
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
+                          className="w-full sm:flex-1 h-11 sm:h-10 px-3.5 bg-card text-foreground border border-border rounded-xl text-base sm:text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring"
+                        />
+                        <div className="flex gap-2 items-center">
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            aria-label={`Ingredient ${index + 1} quantity`}
+                            placeholder="Qty"
+                            value={ingredient.amountText}
+                            onChange={(e) => {
+                              const raw = e.target.value;
+                              if (/^[0-9./\s]*$/.test(raw)) {
+                                handleIngredientChange(ingredientSections[0].id, index, "amountText", raw);
+                              }
+                            }}
+                            className="w-20 h-11 sm:h-10 px-2.5 bg-card text-foreground border border-border rounded-xl text-base sm:text-sm text-center tabular-nums placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring"
+                          />
+                          <input
+                            type="text"
+                            aria-label={`Ingredient ${index + 1} unit`}
+                            placeholder="Unit"
+                            value={ingredient.unit}
+                            onChange={(e) =>
+                              handleIngredientChange(ingredientSections[0].id, index, "unit", e.target.value)
+                            }
+                            className="flex-1 min-w-0 sm:w-28 h-11 sm:h-10 px-3 bg-card text-foreground border border-border rounded-xl text-base sm:text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveIngredient(ingredientSections[0].id, index)}
+                            disabled={totalIngredients <= 1}
+                            className="w-9 h-9 rounded-full flex items-center justify-center text-muted-foreground hover:text-red-500 hover:bg-secondary disabled:opacity-20 cursor-pointer shrink-0"
+                            aria-label={`Remove ingredient ${index + 1}`}
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
                   </div>
-                ))}
-              </div>
 
-              <button
-                type="button"
-                onClick={handleAddIngredient}
-                className="w-full h-10 rounded-xl border border-dashed border-border hover:border-foreground/30 hover:bg-secondary/50 text-xs font-medium text-muted-foreground hover:text-foreground flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Add Ingredient</span>
-              </button>
+                  <button
+                    id="add-ingredient-btn"
+                    type="button"
+                    onClick={() => handleAddIngredient(ingredientSections[0].id)}
+                    className="w-full h-10 rounded-xl border border-dashed border-border hover:border-foreground/30 hover:bg-secondary/50 text-xs font-medium text-muted-foreground hover:text-foreground flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add Ingredient</span>
+                  </button>
+                </>
+              ) : (
+                <div className="space-y-3.5">
+                  {ingredientSections.map((section, sIdx) => {
+                    const isCollapsed = collapsedIngSections.has(section.id);
+                    const hasNamedItems = section.items.some((i) => i.name.trim() !== "");
+                    return (
+                      <section
+                        key={section.id}
+                        className="rounded-2xl border border-border bg-card/70 overflow-hidden"
+                      >
+                        <div className="px-3 py-2.5 bg-secondary/55 flex items-center gap-2">
+                          <button
+                            type="button"
+                            aria-expanded={!isCollapsed}
+                            aria-label={`${isCollapsed ? "Expand" : "Collapse"} ingredient section ${sIdx + 1}`}
+                            onClick={() => toggleIngSectionCollapsed(section.id)}
+                            className="w-7 h-7 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-background/60 transition-colors cursor-pointer shrink-0"
+                          >
+                            <ChevronDown
+                              className={`w-4 h-4 transition-transform duration-200 ${
+                                isCollapsed ? "-rotate-90" : ""
+                              }`}
+                            />
+                          </button>
+                          <input
+                            ref={(el) => {
+                              sectionTitleRefs.current[section.id] = el;
+                            }}
+                            type="text"
+                            maxLength={32}
+                            aria-label={`Ingredient section ${sIdx + 1} name`}
+                            placeholder={
+                              sIdx === 0
+                                ? "Section name (e.g. Crust)"
+                                : "Section name (e.g. Cheesecake)"
+                            }
+                            value={section.title}
+                            onChange={(e) =>
+                              handleIngredientSectionTitleChange(section.id, e.target.value)
+                            }
+                            className="flex-1 min-w-0 h-8 px-2.5 rounded-lg bg-transparent hover:bg-background/50 focus:bg-background text-sm font-semibold text-foreground placeholder:text-muted-foreground/70 focus:outline-none focus:ring-2 focus:ring-ring transition-colors"
+                          />
+                          <span className="text-[11px] font-mono tabular-nums px-2 py-0.5 rounded-full bg-card/80 text-muted-foreground border border-border/70 shrink-0">
+                            {section.items.length}
+                          </span>
+                          <div className="flex items-center gap-0.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handleMoveIngredientSection(section.id, -1)}
+                              disabled={sIdx === 0}
+                              aria-label={`Move ingredient section ${sIdx + 1} up`}
+                              className="w-7 h-7 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-background/60 disabled:opacity-25 cursor-pointer"
+                            >
+                              <ChevronUp className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleMoveIngredientSection(section.id, 1)}
+                              disabled={sIdx === ingredientSections.length - 1}
+                              aria-label={`Move ingredient section ${sIdx + 1} down`}
+                              className="w-7 h-7 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-background/60 disabled:opacity-25 cursor-pointer"
+                            >
+                              <ChevronDown className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveIngredientSection(section.id)}
+                              title={
+                                hasNamedItems
+                                  ? "Remove section (moves items into another section)"
+                                  : "Remove empty section"
+                              }
+                              aria-label={`Remove ingredient section ${sIdx + 1}`}
+                              className="w-7 h-7 rounded-full flex items-center justify-center text-muted-foreground hover:text-red-500 hover:bg-background/60 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+
+                        {!isCollapsed && (
+                          <div className="p-3 space-y-2 border-t border-border/70 bg-card/40">
+                            {section.items.length === 0 ? (
+                              <p className="text-xs text-muted-foreground py-2 text-center">
+                                No ingredients in this section yet.
+                              </p>
+                            ) : (
+                              section.items.map((ingredient, index) => (
+                                <div
+                                  key={index}
+                                  className="flex flex-col sm:flex-row gap-2 sm:items-center"
+                                >
+                                  <input
+                                    type="text"
+                                    aria-label={`${section.title || `Section ${sIdx + 1}`} ingredient ${index + 1} name`}
+                                    placeholder="Ingredient name"
+                                    value={ingredient.name}
+                                    onChange={(e) =>
+                                      handleIngredientChange(section.id, index, "name", e.target.value)
+                                    }
+                                    className="w-full sm:flex-1 h-11 sm:h-10 px-3.5 bg-card text-foreground border border-border rounded-xl text-base sm:text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring"
+                                  />
+                                  <div className="flex gap-1.5 items-center">
+                                    <input
+                                      type="text"
+                                      inputMode="decimal"
+                                      aria-label={`${section.title || `Section ${sIdx + 1}`} ingredient ${index + 1} quantity`}
+                                      placeholder="Qty"
+                                      value={ingredient.amountText}
+                                      onChange={(e) => {
+                                        const raw = e.target.value;
+                                        if (/^[0-9./\s]*$/.test(raw)) {
+                                          handleIngredientChange(section.id, index, "amountText", raw);
+                                        }
+                                      }}
+                                      className="w-18 h-11 sm:h-10 px-2 bg-card text-foreground border border-border rounded-xl text-base sm:text-sm text-center tabular-nums placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring"
+                                    />
+                                    <input
+                                      type="text"
+                                      aria-label={`${section.title || `Section ${sIdx + 1}`} ingredient ${index + 1} unit`}
+                                      placeholder="Unit"
+                                      value={ingredient.unit}
+                                      onChange={(e) =>
+                                        handleIngredientChange(section.id, index, "unit", e.target.value)
+                                      }
+                                      className="flex-1 min-w-0 sm:w-24 h-11 sm:h-10 px-2.5 bg-card text-foreground border border-border rounded-xl text-base sm:text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring"
+                                    />
+                                    <SectionMoveButton
+                                      currentSectionId={section.id}
+                                      sections={ingredientSections}
+                                      ariaLabel={`Move ${ingredient.name || `ingredient ${index + 1}`} to section`}
+                                      onMove={(targetId) =>
+                                        handleMoveIngredientToSection(section.id, index, targetId)
+                                      }
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRemoveIngredient(section.id, index)}
+                                      disabled={totalIngredients <= 1}
+                                      className="w-8 h-8 rounded-full flex items-center justify-center text-muted-foreground hover:text-red-500 hover:bg-secondary disabled:opacity-20 cursor-pointer shrink-0"
+                                      aria-label={`Remove ${ingredient.name || `ingredient ${index + 1}`}`}
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                </div>
+                              ))
+                            )}
+
+                            <button
+                              id={sIdx === 0 ? "add-ingredient-btn" : undefined}
+                              type="button"
+                              onClick={() => handleAddIngredient(section.id)}
+                              className="w-full h-9 rounded-xl border border-dashed border-border hover:border-foreground/30 hover:bg-secondary/50 text-xs font-medium text-muted-foreground hover:text-foreground flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              <span>Add Ingredient</span>
+                            </button>
+                          </div>
+                        )}
+                      </section>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             {/* Method Steps */}
             <div className="space-y-3 pt-4 border-t border-border">
-              <div className="flex items-center justify-between">
-                <span className="text-sm font-semibold text-foreground">
-                  Method ({instructions.length} steps)
-                </span>
-                <button
-                  id="add-instruction-btn"
-                  type="button"
-                  onClick={handleAddInstruction}
-                  className="text-xs font-medium text-foreground hover:opacity-75 flex items-center gap-1 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Add Step</span>
-                </button>
-              </div>
-
-              <div className="space-y-2.5">
-                {instructions.map((step, index) => (
-                  <div key={index} className="flex gap-2.5 items-start">
-                    <span className="w-7 h-7 mt-1.5 flex items-center justify-center bg-foreground text-background text-xs font-semibold rounded-full shrink-0 tabular-nums">
-                      {index + 1}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="text-sm font-semibold text-foreground">
+                    Method ({totalInstructions} {totalInstructions === 1 ? "step" : "steps"})
+                  </span>
+                  {isMultiStep && (
+                    <span className="text-[11px] font-mono tabular-nums text-muted-foreground">
+                      · {instructionSections.length} parts
                     </span>
-                    <StepTextarea
-                      rows={2}
-                      aria-label={`Step ${index + 1} instruction`}
-                      placeholder={`Step ${index + 1}...`}
-                      required
-                      value={step}
-                      onChange={(e) => handleInstructionChange(index, e.target.value)}
-                      className="flex-1 min-w-0 px-3.5 py-2.5 bg-card text-foreground border border-border rounded-xl text-base sm:text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring resize-none overflow-hidden"
-                    />
+                  )}
+                </div>
+                <div className="flex items-center gap-3">
+                  {isMultiStep && (
                     <button
                       type="button"
-                      onClick={() => handleRemoveInstruction(index)}
-                      disabled={instructions.length <= 1}
-                      className="w-9 h-9 mt-1 rounded-full flex items-center justify-center text-muted-foreground hover:text-red-500 hover:bg-secondary disabled:opacity-20 cursor-pointer shrink-0"
-                      aria-label={`Remove step ${index + 1}`}
+                      onClick={() => {
+                        if (collapsedStepSections.size === instructionSections.length) {
+                          setCollapsedStepSections(new Set());
+                        } else {
+                          setCollapsedStepSections(
+                            new Set(instructionSections.map((s) => s.id))
+                          );
+                        }
+                      }}
+                      className="text-xs font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
                     >
-                      <Trash2 className="w-4 h-4" />
+                      {collapsedStepSections.size === instructionSections.length
+                        ? "Expand all"
+                        : "Collapse all"}
                     </button>
-                  </div>
-                ))}
+                  )}
+                  <button
+                    id="add-instruction-section-btn"
+                    type="button"
+                    onClick={handleAddInstructionSection}
+                    className="text-xs font-medium text-foreground hover:opacity-75 flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add Section</span>
+                  </button>
+                </div>
               </div>
 
-              <button
-                type="button"
-                onClick={handleAddInstruction}
-                className="w-full h-10 rounded-xl border border-dashed border-border hover:border-foreground/30 hover:bg-secondary/50 text-xs font-medium text-muted-foreground hover:text-foreground flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Add Step</span>
-              </button>
+              {canMirrorToMethod && (
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl border border-dashed border-border bg-secondary/35 text-xs">
+                  <span className="text-muted-foreground">
+                    Break method into your Ingredient sections (
+                    {ingredientSections
+                      .map((s, idx) => s.title.trim() || (idx === 0 ? "Main" : `Part ${idx + 1}`))
+                      .join(", ")}
+                    )?
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleMirrorSectionsToMethod}
+                    className="font-medium text-foreground hover:underline cursor-pointer shrink-0"
+                  >
+                    Match Ingredient sections
+                  </button>
+                </div>
+              )}
+
+              {!isMultiStep ? (
+                <>
+                  <div className="space-y-2.5">
+                    {instructionSections[0]?.steps.map((step, index) => (
+                      <div key={index} className="flex gap-2.5 items-start">
+                        <span className="w-7 h-7 mt-1.5 flex items-center justify-center bg-foreground text-background text-xs font-semibold rounded-full shrink-0 tabular-nums">
+                          {index + 1}
+                        </span>
+                        <StepTextarea
+                          rows={2}
+                          aria-label={`Step ${index + 1} instruction`}
+                          placeholder={`Step ${index + 1}...`}
+                          value={step}
+                          onChange={(e) =>
+                            handleInstructionChange(instructionSections[0].id, index, e.target.value)
+                          }
+                          className="flex-1 min-w-0 px-3.5 py-2.5 bg-card text-foreground border border-border rounded-xl text-base sm:text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring resize-none overflow-hidden"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveInstruction(instructionSections[0].id, index)}
+                          disabled={totalInstructions <= 1}
+                          className="w-9 h-9 mt-1 rounded-full flex items-center justify-center text-muted-foreground hover:text-red-500 hover:bg-secondary disabled:opacity-20 cursor-pointer shrink-0"
+                          aria-label={`Remove step ${index + 1}`}
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+
+                  <button
+                    id="add-instruction-btn"
+                    type="button"
+                    onClick={() => handleAddInstruction(instructionSections[0].id)}
+                    className="w-full h-10 rounded-xl border border-dashed border-border hover:border-foreground/30 hover:bg-secondary/50 text-xs font-medium text-muted-foreground hover:text-foreground flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add Step</span>
+                  </button>
+                </>
+              ) : (
+                <div className="space-y-3.5">
+                  {instructionSections.map((section, sIdx) => {
+                    const isCollapsed = collapsedStepSections.has(section.id);
+                    const hasSteps = section.steps.some((s) => s.trim() !== "");
+                    return (
+                      <section
+                        key={section.id}
+                        className="rounded-2xl border border-border bg-card/60 overflow-hidden"
+                      >
+                        <div className="px-3 sm:px-4 py-2.5 bg-secondary/45 flex items-center gap-2">
+                          <button
+                            type="button"
+                            aria-expanded={!isCollapsed}
+                            aria-label={`${isCollapsed ? "Expand" : "Collapse"} method part ${sIdx + 1}`}
+                            onClick={() => toggleStepSectionCollapsed(section.id)}
+                            className="w-7 h-7 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-background/60 transition-colors cursor-pointer shrink-0"
+                          >
+                            <ChevronDown
+                              className={`w-4 h-4 transition-transform duration-200 ${
+                                isCollapsed ? "-rotate-90" : ""
+                              }`}
+                            />
+                          </button>
+                          <span className="text-[11px] font-mono font-semibold uppercase tracking-[0.12em] text-primary-dark dark:text-primary shrink-0">
+                            Part {sIdx + 1}
+                          </span>
+                          <input
+                            ref={(el) => {
+                              sectionTitleRefs.current[section.id] = el;
+                            }}
+                            type="text"
+                            maxLength={32}
+                            aria-label={`Method part ${sIdx + 1} name`}
+                            placeholder={
+                              sIdx === 0
+                                ? "Part name (e.g. Crust)"
+                                : "Part name (e.g. Cheesecake)"
+                            }
+                            value={section.title}
+                            onChange={(e) =>
+                              handleInstructionSectionTitleChange(section.id, e.target.value)
+                            }
+                            className="flex-1 min-w-0 h-9 px-2.5 rounded-lg bg-transparent hover:bg-background/50 focus:bg-background font-serif text-lg sm:text-xl font-semibold text-foreground placeholder:text-muted-foreground/65 placeholder:font-sans placeholder:text-sm placeholder:font-normal focus:outline-none focus:ring-2 focus:ring-ring transition-colors"
+                          />
+                          <span className="text-[11px] font-mono tabular-nums px-2 py-0.5 rounded-full bg-card/80 text-muted-foreground border border-border/70 shrink-0">
+                            {section.steps.length}
+                          </span>
+                          <div className="flex items-center gap-0.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handleMoveInstructionSection(section.id, -1)}
+                              disabled={sIdx === 0}
+                              aria-label={`Move method part ${sIdx + 1} up`}
+                              className="w-7 h-7 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-background/60 disabled:opacity-25 cursor-pointer"
+                            >
+                              <ChevronUp className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleMoveInstructionSection(section.id, 1)}
+                              disabled={sIdx === instructionSections.length - 1}
+                              aria-label={`Move method part ${sIdx + 1} down`}
+                              className="w-7 h-7 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-background/60 disabled:opacity-25 cursor-pointer"
+                            >
+                              <ChevronDown className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveInstructionSection(section.id)}
+                              title={
+                                hasSteps
+                                  ? "Remove part (moves steps into another part)"
+                                  : "Remove empty part"
+                              }
+                              aria-label={`Remove method part ${sIdx + 1}`}
+                              className="w-7 h-7 rounded-full flex items-center justify-center text-muted-foreground hover:text-red-500 hover:bg-background/60 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+
+                        {!isCollapsed && (
+                          <div className="p-3 sm:p-4 space-y-2.5 border-t border-border/70 bg-card/40">
+                            {section.steps.length === 0 ? (
+                              <p className="text-xs text-muted-foreground py-2 text-center">
+                                No steps in this part yet.
+                              </p>
+                            ) : (
+                              section.steps.map((step, index) => (
+                                <div key={index} className="flex gap-2.5 items-start">
+                                  <span className="w-7 h-7 mt-1.5 flex items-center justify-center bg-foreground text-background text-xs font-semibold rounded-full shrink-0 tabular-nums">
+                                    {index + 1}
+                                  </span>
+                                  <StepTextarea
+                                    rows={2}
+                                    aria-label={`${section.title || `Part ${sIdx + 1}`} step ${index + 1} instruction`}
+                                    placeholder={`Step ${index + 1}...`}
+                                    value={step}
+                                    onChange={(e) =>
+                                      handleInstructionChange(section.id, index, e.target.value)
+                                    }
+                                    className="flex-1 min-w-0 px-3.5 py-2.5 bg-card text-foreground border border-border rounded-xl text-base sm:text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-ring resize-none overflow-hidden"
+                                  />
+                                  <div className="flex flex-col sm:flex-row items-center gap-0.5 mt-1 shrink-0">
+                                    <SectionMoveButton
+                                      currentSectionId={section.id}
+                                      sections={instructionSections}
+                                      ariaLabel={`Move step ${index + 1} from ${section.title || `Part ${sIdx + 1}`} to part`}
+                                      onMove={(targetId) =>
+                                        handleMoveInstructionToSection(section.id, index, targetId)
+                                      }
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRemoveInstruction(section.id, index)}
+                                      disabled={totalInstructions <= 1}
+                                      className="w-8 h-8 rounded-full flex items-center justify-center text-muted-foreground hover:text-red-500 hover:bg-secondary disabled:opacity-20 cursor-pointer shrink-0"
+                                      aria-label={`Remove ${section.title || `Part ${sIdx + 1}`} step ${index + 1}`}
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                </div>
+                              ))
+                            )}
+
+                            <button
+                              id={sIdx === 0 ? "add-instruction-btn" : undefined}
+                              type="button"
+                              onClick={() => handleAddInstruction(section.id)}
+                              className="w-full h-9 rounded-xl border border-dashed border-border hover:border-foreground/30 hover:bg-secondary/50 text-xs font-medium text-muted-foreground hover:text-foreground flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              <span>Add Step</span>
+                            </button>
+                          </div>
+                        )}
+                      </section>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             {/* Notes */}
